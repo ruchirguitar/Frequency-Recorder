@@ -341,6 +341,8 @@ fn worker(app: Arc<crate::AppState>) {
     let set = |s: Status| *app.transcription.lock().unwrap() = s;
     let mut loaded: Option<(String, Whisper)> = None;
     let mut done_today = (0usize, 0i64);
+    // kept until the next success, so the status line can show it
+    let mut last_error: Option<String> = None;
     loop {
         let station = app.station();
         let st = &station.settings;
@@ -348,7 +350,7 @@ fn worker(app: Arc<crate::AppState>) {
         if done_today.1 != day {
             done_today = (0, day);
         }
-        let base = Status { done_today: done_today.0, ..Default::default() };
+        let base = Status { done_today: done_today.0, last_error: last_error.clone(), ..Default::default() };
         if !st.transcription {
             loaded = None;
             set(Status { state: "off".into(), ..base });
@@ -373,7 +375,8 @@ fn worker(app: Arc<crate::AppState>) {
             match Whisper::load(&model_path) {
                 Ok(w) => loaded = Some((st.transcribe_model.clone(), w)),
                 Err(e) => {
-                    set(Status { state: "no_model".into(), last_error: Some(e), ..base });
+                    last_error = Some(e);
+                    set(Status { state: "no_model".into(), last_error: last_error.clone(), ..base });
                     std::thread::sleep(Duration::from_secs(30));
                     continue;
                 }
@@ -395,14 +398,13 @@ fn worker(app: Arc<crate::AppState>) {
         let error = t.error.clone();
         if let Err(e) = write(&mp3, &t) {
             // the folder is read-only or full: wait rather than spin on it
-            set(Status { state: "idle".into(), last_error: Some(e.to_string()), ..base });
+            last_error = Some(format!("could not save the transcript: {e}"));
+            set(Status { state: "idle".into(), last_error: last_error.clone(), ..base });
             std::thread::sleep(Duration::from_secs(60));
             continue;
         }
         done_today.0 += 1;
-        if let Some(e) = error {
-            app.transcription.lock().unwrap().last_error = Some(format!("{}: {e}", rec.path));
-        }
+        last_error = error.map(|e| format!("{}: {e}", rec.path));
     }
 }
 
