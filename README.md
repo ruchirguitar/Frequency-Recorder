@@ -51,7 +51,8 @@ frequencies. Some parts haven't been tried by hand yet (see
   automatically; net recordings never are.
 - **Transcription.** Turns nets, and any frequency you choose, into text on
   this PC with Whisper (nothing is sent anywhere). English, Gujarati and
-  Hindi, or Auto to detect each over's language. The text appears under
+  Hindi, or Auto to detect each over's language; each frequency and net can
+  have its own. The text appears under
   each recording; click a time to hear that over. Download a model in
   Settings → Transcription: Large v3 Turbo (574 MB) is the one for Gujarati
   and Hindi; Base (60 MB) is quick but only good for English. Downloads

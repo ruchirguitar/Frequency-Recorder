@@ -996,13 +996,19 @@ async function useModel(file) {
   loadTranscription();
 }
 
+/** Options for a frequency's or net's language: "" follows Settings. */
+function langOptions(cur) {
+  const def = TX_LANGS[station.settings.transcribe_language || "auto"];
+  return [["", `Same as Settings (${def})`], ...Object.entries(TX_LANGS)].map(([v, t]) => `<option value="${v}" ${v === (cur || "") ? "selected" : ""}>${esc(t)}</option>`).join("");
+}
+
 function transcriptHtml(rec) {
   const t = rec.transcript;
   if (!t) return "";
   const lines = t.overs.filter((o) => o.text);
   if (!lines.length) return t.error ? `<div class="tx muted">Couldn't transcribe: ${esc(t.error)}</div>` : "";
   return `<div class="tx" lang="${t.language === "auto" ? "" : esc(t.language)}">${lines.map((o) =>
-    `<p><button type="button" class="mono" data-act="play-at" data-path="${esc(rec.path)}" data-offset="${o.offset_sec}" aria-label="Play from ${dur(o.offset_sec)}">${dur(o.offset_sec)}</button><span>${esc(o.text)}</span></p>`).join("")}</div>`;
+    `<p lang="${esc(o.language || "")}"><button type="button" class="mono" data-act="play-at" data-path="${esc(rec.path)}" data-offset="${o.offset_sec}" aria-label="Play from ${dur(o.offset_sec)}">${dur(o.offset_sec)}</button><span>${esc(o.text)}</span></p>`).join("")}</div>`;
 }
 
 // ---------- recordings ----------
@@ -1203,7 +1209,7 @@ function viewNetEditor(main) {
     main.innerHTML = `<div class="page narrow"><div class="panel empty"><h3>Add a frequency first</h3><p>A net is recorded on one of your frequencies.</p><p><a class="btn primary" href="#/frequency/new">Add frequency</a></p></div></div>`;
     return;
   }
-  netDraft = existing ? clone(existing) : { id: "", name: "", mhz: station.frequencies[0].mhz, days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "08:00", enabled: true };
+  netDraft = existing ? clone(existing) : { id: "", name: "", mhz: station.frequencies[0].mhz, days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "08:00", enabled: true, language: "" };
   const d = netDraft;
   main.innerHTML = `<div class="page narrow">
     <div class="page-head"><a class="btn icon" href="#/nets" aria-label="Back to nets">${ICON.left}</a><h1>${existing ? "Edit net" : "Add a net"}</h1></div>
@@ -1213,6 +1219,8 @@ function viewNetEditor(main) {
         <div class="field"><label for="net-freq">Frequency</label><select id="net-freq">${station.frequencies.map((f) => `<option value="${f.mhz}" ${sameMhz(f.mhz, d.mhz) ? "selected" : ""}>${fmtMhz(f.mhz)} MHz${f.name ? " · " + esc(f.name) : ""}</option>`).join("")}</select></div>
         <div class="field"><label for="net-start">Starts</label><input type="time" id="net-start" value="${esc(d.start)}"></div>
         <div class="field"><label for="net-end">Ends</label><input type="time" id="net-end" value="${esc(d.end)}"><span class="hint">An end before the start means it runs past midnight.</span></div>
+        <div class="field"><label for="net-lang">Language it's spoken in</label><select id="net-lang">${langOptions(d.language)}</select>
+          <span class="hint">For turning the net into text. Auto suits nets that switch between languages.</span></div>
       </div>
       <div class="field"><span class="label" id="days-label">Days</span>
         <div class="days" role="group" aria-labelledby="days-label">${DAY_NAMES.map((n, i) => `<button type="button" data-act="net-day" data-day="${i}" aria-pressed="${d.days.includes(i)}">${n}</button>`).join("")}</div></div>
@@ -1234,7 +1242,7 @@ function stopEditorTimers() { clearTimeout(planTimer); clearTimeout(txTimer); }
 
 function viewFrequency(main) {
   const existing = route.arg && route.arg !== "new" ? station.frequencies.find((f) => f.id === route.arg) : null;
-  freqDraft = existing ? clone(existing) : { id: "", mhz: Number(route.query.mhz) || null, name: "", modulation: "nfm", squelch: 5, record: true, ctcss_hz: null, notch_hz: null, notify: false, transcribe: false };
+  freqDraft = existing ? clone(existing) : { id: "", mhz: Number(route.query.mhz) || null, name: "", modulation: "nfm", squelch: 5, record: true, ctcss_hz: null, notch_hz: null, notify: false, transcribe: false, language: "" };
   const d = freqDraft;
   const toneOpts = (sel) => ctcssTones.map((t) => `<option value="${t}" ${sel != null && Math.abs(sel - t) < 0.05 ? "selected" : ""}>${t.toFixed(1)} Hz</option>`).join("");
   const tones = toneOpts(d.ctcss_hz);
@@ -1268,6 +1276,8 @@ function viewFrequency(main) {
           <div style="display:flex;align-items:center;gap:12px;height:40px"><button class="switch" type="button" role="switch" id="f-notify" aria-checked="${!!d.notify}" aria-label="Notify me when it becomes active"></button><span class="hint">A Windows notification after 2 minutes of quiet, even with the window closed.</span></div></div>
         <div class="field"><span class="label">Turn recordings into text</span>
           <div style="display:flex;align-items:center;gap:12px;height:40px"><button class="switch" type="button" role="switch" id="f-transcribe" aria-checked="${!!d.transcribe}" aria-label="Turn recordings into text"></button><span class="hint">Needs transcription on in <a href="#/settings">Settings</a>.</span></div></div>
+        <div class="field"><label for="f-lang">Language it's spoken in</label><select id="f-lang">${langOptions(d.language)}</select>
+          <span class="hint">For turning its recordings into text. Nets on this frequency use the net's own setting.</span></div>
       </div>
       <div class="actions">
         <button class="btn primary big" type="button" data-act="save-freq">${existing ? "Save" : "Add frequency"}</button>
@@ -1559,6 +1569,7 @@ const actions = {
     d.mhz = Number($("#net-freq").value);
     d.start = $("#net-start").value;
     d.end = $("#net-end").value;
+    d.language = $("#net-lang").value;
     const next = clone(station);
     const i = next.nets.findIndex((n) => d.id && n.id === d.id);
     if (i >= 0) next.nets[i] = d; else next.nets.push(d);
@@ -1587,6 +1598,7 @@ const actions = {
     d.record = $("#f-record").getAttribute("aria-checked") === "true";
     d.notify = $("#f-notify").getAttribute("aria-checked") === "true";
     d.transcribe = $("#f-transcribe").getAttribute("aria-checked") === "true";
+    d.language = $("#f-lang").value;
     const next = clone(station);
     const i = next.frequencies.findIndex((f) => d.id && f.id === d.id);
     if (i >= 0) {

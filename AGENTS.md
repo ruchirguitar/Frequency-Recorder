@@ -174,6 +174,16 @@ reason. Test fixtures don't matter.
   `installed_models` lists). A finished download becomes the model in use if
   none was chosen. Checked against the real server: cancel at 2.8 MB, resumed
   from 2,822,413 bytes, finished, checksum matched.
+- Transcription languages (2026-12-21): `Frequency.language` and
+  `Net.language` ("" follows `settings.transcribe_language`);
+  `transcribe::language_for` picks the net's (matched by `safe_name` folder),
+  else the frequency's, else Settings. Hindi and Gujarati get an initial
+  prompt in their own script (`prompt_for`): without it Whisper wrote the
+  Hindi sample in Urdu script (Base) or Latin letters (tiny). On Auto, an over
+  heard as Urdu, or as Hindi/Gujarati in the wrong script, is redone in that
+  language with its prompt (`redo_as`; about twice the time, only then). Each
+  over stores the language heard (`OverText.language`), used as `lang=` in
+  the UI.
 - Recordings shows a day summary (overs, time on air, per frequency, nets).
 - Other devices on the network (`remote.rs`): the app's own window stays on
   127.0.0.1 with no password. With `settings.remote_access` and a password

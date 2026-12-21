@@ -335,6 +335,11 @@ async fn transcription_settings_and_status() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let msg = v.to_string();
     assert!(msg.contains("not one the app offers") && msg.contains("models folder"), "{msg}");
+    station["frequencies"] = json!([{"mhz": 145.4, "language": "ta"}]);
+    let (s, v) = call_json(&f.app, "PUT", "/api/station", Some(station.clone())).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v.to_string().contains("145.400: transcription language"), "{v}");
+    station["frequencies"] = json!([{"mhz": 145.4, "language": "gu"}]);
     station["settings"]["transcribe_language"] = json!("gu");
     station["settings"]["transcribe_model"] = json!("ggml-small.bin");
     assert_eq!(call_json(&f.app, "PUT", "/api/station", Some(station)).await.0, StatusCode::OK);
