@@ -343,6 +343,20 @@ details summary { cursor: pointer; color: var(--text-2); }
 .summary .stat { padding: 8px 12px; border-radius: var(--radius); background: var(--panel-2); border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .summary .stat b { display: block; font-family: var(--mono); font-size: 15px; font-weight: 500; color: var(--text); }
 .summary .stat.f b { color: var(--fc, var(--amber)); }
+.activity { padding: 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; }
+.act { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.act-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.act-head b { color: var(--fc); font-size: 15px; font-weight: 500; }
+.act-head .muted { font-size: 12px; }
+.act-stats { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+.act-stats b { color: var(--text); font-family: var(--mono); font-weight: 500; }
+.act-days { display: grid; grid-template-columns: repeat(14, 1fr); gap: 3px; height: 54px; align-items: end; }
+.act-days button { height: 100%; padding: 0; border: 0; border-radius: 3px; background: var(--inset); cursor: pointer; display: flex; align-items: flex-end; }
+.act-days button:hover { outline: 1px solid var(--fc); }
+.act-days i { display: block; width: 100%; border-radius: 3px; background: var(--fc); }
+.act-hours { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; height: 16px; }
+.act-hours i { border-radius: 2px; background: var(--fc); }
+.act-scale { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; color: var(--faint); margin-top: -4px; }
 
 /* other devices on the network (remote.rs) */
 .remote-only, .dl { display: none !important; }
