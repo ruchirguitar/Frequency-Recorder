@@ -279,6 +279,28 @@ async fn other_devices_need_the_password() {
 }
 
 #[tokio::test]
+async fn activity_counts_overs_per_frequency() {
+    let f = fixture();
+    assert_eq!(call_json(&f.app, "PUT", "/api/station", Some(two_repeaters())).await.0, StatusCode::OK);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let clip = f.dir.path().join("rec/145.400/2026/11/12/145.400_20261112_070201.mp3");
+    std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+    std::fs::write(&clip, b"ID3").unwrap();
+    let t = now - 60.0;
+    std::fs::write(clip.with_file_name("145.400_20261112_070201.segments.tsv"), format!("start_sec\tend_sec\tstart_unix\tstart_utc\tfrequency_hz\n0\t2\t{t}\tx\t145400000\n5\t7\t{}\tx\t145400000\n", t + 5.0)).unwrap();
+
+    let (s, v) = call_json(&f.app, "GET", "/api/activity?utc_offset_min=330", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let freqs = v["frequencies"].as_array().unwrap();
+    assert_eq!(freqs.len(), 2, "both station frequencies, even the quiet one");
+    let a = freqs.iter().find(|x| x["freq"] == "145.400").unwrap();
+    assert_eq!((a["today"].as_u64(), a["week"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(a["daily"].as_array().unwrap().len(), 14);
+    assert_eq!(a["last_heard_unix"].as_f64(), Some(t + 5.0));
+    assert_eq!(call(&f.app, "GET", "/api/activity?utc_offset_min=9999", None).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn retention_preview_endpoint() {
     let f = fixture();
     let clip = f.dir.path().join("rec/145.400/2026/11/12/a.mp3");

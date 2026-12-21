@@ -175,6 +175,12 @@ reason. Test fixtures don't matter.
   none was chosen. Checked against the real server: cancel at 2.8 MB, resumed
   from 2,822,413 bytes, finished, checksum matched.
 - Recordings shows a day summary (overs, time on air, per frequency, nets).
+- Activity (2026-12-21): `activity.rs` counts overs (segment-log starts;
+  a clip without a log counts once) per frequency by local day and hour.
+  `/api/activity?utc_offset_min=&days=` takes the viewer's UTC offset because
+  the backend has no time zone database and a phone may be in another zone.
+  The Recordings page shows, per frequency: last heard, today / 7 days, a
+  14-day bar chart (click a day to open it) and busiest hours this week.
 - Other devices on the network (`remote.rs`): the app's own window stays on
   127.0.0.1 with no password. With `settings.remote_access` and a password
   (salted, iterated SHA-256 in `remote.json`, never in station.json), the
