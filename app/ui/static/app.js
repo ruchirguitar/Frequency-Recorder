@@ -130,7 +130,7 @@ function render() {
   stopEditorTimers();
   $$(".nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === route.name && !(route.name === "frequency" && route.arg !== "new")));
   const main = $("#main");
-  const views = { monitor: viewMonitor, recordings: viewRecordings, nets: viewNets, net: viewNetEditor, frequency: viewFrequency, settings: viewSettings };
+  const views = { help: viewHelp, monitor: viewMonitor, recordings: viewRecordings, nets: viewNets, net: viewNetEditor, frequency: viewFrequency, settings: viewSettings };
   (views[route.name] || viewMonitor)(main);
   updateChrome();
 }
@@ -967,6 +967,93 @@ function transcriptHtml(rec) {
     `<p><button type="button" class="mono" data-act="play-at" data-path="${esc(rec.path)}" data-offset="${o.offset_sec}" aria-label="Play from ${dur(o.offset_sec)}">${dur(o.offset_sec)}</button><span>${esc(o.text)}</span></p>`).join("")}</div>`;
 }
 
+// ---------- help ----------
+
+const HELP = [
+  ["start", "Getting started", `
+    <ol>
+      <li><b>Install the dongle's USB driver, once per PC.</b> Windows only lets programs use an RTL-SDR with the WinUSB driver. Plug the dongle in, run <b>Zadig</b> (zadig.akeo.ie), choose <i>Options → List All Devices</i>, pick <i>Bulk-In, Interface (Interface 0)</i>, choose <i>WinUSB</i> and click <i>Replace Driver</i>.</li>
+      <li><b>Close other radio programs.</b> Only one program can use the dongle at a time: SDR#, SDR++ or another copy of this app must be closed.</li>
+      <li><b>Add a frequency.</b> Click <a href="#/frequency/new">Add frequency</a>, or click the waterfall where you see a signal. The app tunes the dongle for you.</li>
+      <li><b>Leave the header on <i>Auto-record</i>.</b> Every transmission that opens the squelch is saved. The header turns red while a file is being written.</li>
+    </ol>`],
+  ["dongle", "The dongle and gain", `
+    <p>All your frequencies must fit in one window of about 2 MHz, because one dongle hears only that much at a time. The editor warns you when a frequency is near the edge or too far out.</p>
+    <p><b>Gain</b> is the slider above the waterfall. 25–35 dB suits most antennas. Too high and strong stations distort and the noise rises; too low and weak stations disappear. The waterfall shows a hint when it looks wrong. Changing gain restarts the receiver for about 2 seconds.</p>
+    <p>If the dongle is unplugged the app keeps trying and starts recording again by itself once it's back.</p>`],
+  ["squelch", "Squelch: what gets recorded", `
+    <p>Each frequency has a squelch from 0 to 9, like the SQL knob on a handheld. Only signals above it are recorded.</p>
+    <ul>
+      <li><b>5</b> suits most frequencies.</li>
+      <li><b>Noise getting recorded?</b> Raise it a step.</li>
+      <li><b>Weak stations missed?</b> Lower it a step.</li>
+      <li><b>0</b> is always open: the frequency records constantly.</li>
+    </ul>
+    <p>On the waterfall, each frequency's squelch is the coloured line; you can drag it. The dot is the signal level and turns amber when it opens the squelch. Squelch changes apply at once, without interrupting a recording.</p>`],
+  ["ctcss", "CTCSS tones and hum", `
+    <p>Some stations send a low tone (CTCSS) under their voice. In a frequency's settings:</p>
+    <ul>
+      <li><b>Only record with this CTCSS tone</b>: ignore other stations on the same frequency.</li>
+      <li><b>Remove a CTCSS tone from the audio</b>: takes the hum out of recordings and live listening. Choosing a CTCSS tone above sets this to the same tone; the tile then says "No … hum".</li>
+    </ul>`],
+  ["nets", "Nets", `
+    <p>A net is a frequency at a regular day and time. Add one on <a href="#/nets">Nets</a> with a name, frequency, days and start and end times.</p>
+    <ul>
+      <li>While it's on, every over goes into <b>one recording</b> with the silences cut out, in the <code>Nets</code> folder under the net's name.</li>
+      <li>Optional soft beeps mark each cut, and loudness is evened out.</li>
+      <li>If the net runs late, recording carries on while the frequency is still busy.</li>
+      <li>Net recordings are never deleted automatically.</li>
+    </ul>`],
+  ["recordings", "Recordings and disk space", `
+    <p><a href="#/recordings">Recordings</a> shows one day at a time: a timeline per frequency (click a mark to hear it), a summary, every net and clip, and activity for the last 14 days.</p>
+    <p>Files go to <code>Documents\\Frequency Recordings</code> unless you chose another folder in Settings, sorted by frequency and date. Each has a small <code>.segments.tsv</code> next to it with the time of every over.</p>
+    <p><b>Disk space.</b> Recording stops when the drive is full, and a warning appears well before. <i>Settings → Delete everyday recordings older than</i> clears old clips automatically; nets are kept.</p>`],
+  ["transcription", "Transcription", `
+    <p>The app can turn nets, and any frequency you choose, into text, on this PC; nothing is sent anywhere.</p>
+    <ol>
+      <li>In <a href="#/settings">Settings → Transcription</a>, turn it on and choose a model. <b>Large v3 Turbo</b> is the one for Gujarati and Hindi; smaller models are faster but only good for English.</li>
+      <li>Nets are transcribed by default. For other frequencies, turn on <i>Turn recordings into text</i> in the frequency's settings.</li>
+      <li>The text appears under each recording. Click a time to hear that over.</li>
+    </ol>
+    <p>It works through the last 7 days, newest first, in the background, and uses at most half the PC's cores so recording isn't disturbed. Callsigns and names often come out wrong; listen when it matters.</p>`],
+  ["phones", "Phones and other devices", `
+    <ol>
+      <li>In <a href="#/settings">Settings → Other devices on your network</a>, set a password and turn the switch on. <i>Watch and listen only</i> stops other devices from changing anything.</li>
+      <li>Open the address Settings shows (like <code>http://192.168.1.20:5055</code>) on the phone, on the same Wi-Fi.</li>
+      <li>If Windows asks about the firewall, allow <b>Private networks</b>.</li>
+    </ol>
+    <p>This is for your own network only. Don't open it to the internet.</p>`],
+  ["problems", "When something's wrong", `
+    <dl>
+      <dt>"The dongle isn't plugged in, or another program is using it"</dt>
+      <dd>Check the USB cable and that the dongle uses the WinUSB driver (Zadig). Close SDR#, SDR++ and other copies of this app. Recording starts again by itself once the dongle is free.</dd>
+      <dt>"The dongle stopped responding"</dt>
+      <dd>It was probably unplugged or lost power. Try another USB port, or a powered hub if you use a long cable.</dd>
+      <dt>Nothing gets recorded</dt>
+      <dd>Is the header on <i>Auto-record</i>? Does the dot on the waterfall reach the squelch line when someone talks? Is <i>Save recordings</i> on for that frequency?</dd>
+      <dt>"Nothing has been heard on any frequency for over … hours"</dt>
+      <dd>Check the antenna and its connector, and the gain. You can change the time, or turn the warning off, in <i>Settings → Warn me if nothing is heard for</i>.</dd>
+      <dt>Recordings are hissy</dt>
+      <dd>Weak FM signals sound hissy. Raise the squelch a step, improve the antenna, or check the gain.</dd>
+      <dt>Another device can't connect</dt>
+      <dd>Same Wi-Fi? Windows network set to <i>Private</i>? Firewall allowed for Frequency Recorder?</dd>
+      <dt>"The recorder stopped unexpectedly"</dt>
+      <dd>Open <i>Settings → Recorder log and settings file</i>; the last lines say why. That log helps if you report a problem.</dd>
+    </dl>`],
+  ["rules", "Using it responsibly", `
+    <p>Rules on recording radio traffic differ from country to country, and it's up to you to follow the ones where you are. The app is meant for amateur radio nets and similar. Only record what you're allowed to hear, and think before sharing recordings of other people.</p>`],
+];
+
+function viewHelp(main) {
+  main.innerHTML = `<div class="page narrow help">
+    <div class="page-head"><h1>Help</h1></div>
+    <nav class="chips" aria-label="Help topics">${HELP.map(([id, title]) => `<button type="button" class="chip" data-act="help-jump" data-id="${id}">${esc(title)}</button>`).join("")}</nav>
+    ${HELP.map(([id, title, body]) => `<section class="panel help-sec" id="help-${id}" aria-labelledby="help-${id}-h"><h2 id="help-${id}-h">${esc(title)}</h2>${body}</section>`).join("")}
+    <p class="muted">Frequency Recorder is built on the RTLSDR-Airband receiver engine. Free software under the GPL-3.0.</p>
+  </div>`;
+  if (route.arg) $(`#help-${CSS.escape(route.arg)}`)?.scrollIntoView();
+}
+
 // ---------- recordings ----------
 
 let recDay = startOfDay(new Date());
@@ -1510,6 +1597,7 @@ const actions = {
     $("#lanes").scrollIntoView({ behavior: "smooth", block: "center" });
   },
   "rec-filter"(el) { $("#rec-filters").dataset.filter = el.dataset.value; drawDay(); },
+  "help-jump"(el) { $(`#help-${el.dataset.id}`).scrollIntoView({ behavior: "smooth", block: "start" }); },
   "play-at"(el) {
     const rec = recList.find((r) => r.path === el.dataset.path);
     if (rec) playRecording(rec, Number(el.dataset.offset) || 0.01);

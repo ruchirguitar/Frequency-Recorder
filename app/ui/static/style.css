@@ -414,3 +414,15 @@ html.read-only .wf { cursor: default; }
   .player .time { min-width: 0; }
   .toast { bottom: 84px; max-width: calc(100vw - 24px); }
 }
+
+/* help */
+.help .chips { flex-wrap: wrap; }
+.help-sec { padding: 16px 20px; line-height: 1.55; scroll-margin-top: 12px; }
+.help-sec h2 { margin: 0 0 8px; font-size: 18px; }
+.help-sec p, .help-sec ul, .help-sec ol { margin: 0 0 10px; }
+.help-sec ul, .help-sec ol { padding-left: 22px; }
+.help-sec li { margin: 4px 0; }
+.help-sec dt { font-weight: 600; margin-top: 10px; }
+.help-sec dd { margin: 2px 0 0; color: var(--muted); }
+.help-sec code { font-family: var(--mono, monospace); font-size: 13px; overflow-wrap: anywhere; }
+a.icon-btn { text-decoration: none; }

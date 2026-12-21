@@ -115,6 +115,8 @@ other copy of the app first.
 
 ## Troubleshooting
 
+The app has a Help page too (the **?** in the header) that works offline.
+
 | Problem | What to try |
 |---|---|
 | "Receiver not running" | Is the dongle plugged in and on the WinUSB driver (Zadig)? Is another SDR program or another copy of the app using it? |

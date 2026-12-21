@@ -160,6 +160,11 @@ reason. Test fixtures don't matter.
   optimises for the CI machine's CPU and would crash on older PCs;
   `cpu_supported()` refuses to load on CPUs without AVX2/FMA/F16C. Real-model
   test: `WHISPER_TEST_MODEL=… WHISPER_TEST_AUDIO=… cargo test -- --ignored`.
+- Help (2026-12-22): `#/help` (the ? in the header), offline, from `HELP` in
+  app.js: getting started, dongle and gain, squelch, CTCSS, nets, recordings
+  and disk, transcription, other devices, problems (the supervisor's own
+  messages, quoted), responsible use. Uses the labels on screen word for
+  word: when a label or message changes, change Help too.
 - Recordings shows a day summary (overs, time on air, per frequency, nets).
 - Activity (2026-12-21): `activity.rs` counts overs (segment-log starts;
   a clip without a log counts once) per frequency by local day and hour.
