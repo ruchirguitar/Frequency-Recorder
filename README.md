@@ -46,6 +46,9 @@ frequencies. Some parts haven't been tried by hand yet (see
   and time on air), filters by frequency, a player with marks between overs,
   "Show in folder" and delete. Old everyday recordings can be deleted
   automatically; net recordings never are.
+- **Activity.** For each frequency: when it was last heard, overs today and
+  this week, a bar chart of the last 14 days (click a day to open it) and the
+  busiest hours of the day.
 - **Other devices on your network.** Phones, tablets and other PCs on the
   same Wi-Fi can open the app with a password, optionally as *watch and
   listen only*.

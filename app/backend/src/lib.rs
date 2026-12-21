@@ -2,6 +2,7 @@
 //! API; the app writes the engine config itself from the user's station
 //! (station.rs) and a supervisor (supervisor.rs) keeps the engine running.
 
+pub mod activity;
 pub mod libconfig;
 pub mod live;
 pub mod process;
@@ -353,6 +354,26 @@ async fn list_recordings(State(app): State<Shared>, Query(q): Query<RecordingsQu
     Ok(Json(json!({"base_dir": base, "recordings": recs})))
 }
 
+#[derive(Deserialize)]
+struct ActivityQuery {
+    /// The viewer's offset from UTC in minutes (India: 330), so hours and days are theirs.
+    utc_offset_min: Option<i64>,
+    days: Option<u32>,
+}
+
+async fn get_activity(State(app): State<Shared>, Query(q): Query<ActivityQuery>) -> ApiResult {
+    let offset = q.utc_offset_min.unwrap_or(0);
+    let days = q.days.unwrap_or(14);
+    if offset.abs() > 14 * 60 || days > 90 {
+        return Err(bad_request("utc_offset_min must be within ±840 and days at most 90"));
+    }
+    let freqs: Vec<(String, String)> = app.station().frequencies.iter().map(|f| (station::fmt_mhz(f.mhz), f.name.clone())).collect();
+    let base = app.recordings_dir();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let summary = blocking(move || activity::summarize(&recordings::scan(&base), &freqs, now, offset * 60, days)).await?;
+    Ok(Json(json!({"utc_offset_min": offset, "frequencies": summary})))
+}
+
 async fn delete_recording(State(app): State<Shared>, UrlPath(relpath): UrlPath<String>) -> ApiResult {
     let full = safe_subpath(&app.recordings_dir(), &relpath)?;
     if !full.is_file() || full.extension().and_then(|e| e.to_str()) != Some("mp3") {
@@ -469,6 +490,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/status", get(get_status))
         .route("/api/recording", post(post_recording))
         .route("/api/recordings", get(list_recordings))
+        .route("/api/activity", get(get_activity))
         .route("/api/recordings/*relpath", delete(delete_recording))
         .route("/api/reveal", post(reveal))
         .route("/api/pick-folder", post(pick_folder))
