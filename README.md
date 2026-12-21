@@ -34,6 +34,9 @@ frequencies. Some parts haven't been tried by hand yet (see
 - **Squelch per frequency**, 0 to 9 like the SQL knob on a handheld. Changes
   apply immediately without interrupting recording. An optional CTCSS tone
   ignores other stations on the same frequency.
+- **CTCSS hum filter.** Removes the low tone some stations send from
+  recordings and live listening. Choosing a CTCSS tone turns it on for that
+  tone.
 - **Nets.** Give a net a name, a frequency, days and times. While it's on,
   every over goes into one recording with the silences cut out:
   - Optional soft beeps mark where each cut was.

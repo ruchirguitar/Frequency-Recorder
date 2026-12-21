@@ -140,6 +140,10 @@ reason. Test fixtures don't matter.
 - Per-frequency `notify`: the supervisor calls `AppState.notifier` (set by the
   Tauri shell via tauri-plugin-notification) when a frequency is heard after
   2 min of quiet. Not yet seen working in the installed app.
+- CTCSS notch (2026-12-21): per-frequency `notch_hz` (a standard tone) ->
+  engine `notch` (must be a float; Q 10 default). The engine applies it after
+  squelch, so it affects recordings and live audio. Choosing a CTCSS tone in
+  the editor pre-fills the notch with it if it was off.
 - Recordings shows a day summary (overs, time on air, per frequency, nets).
 - Other devices on the network (`remote.rs`): the app's own window stays on
   127.0.0.1 with no password. With `settings.remote_access` and a password
