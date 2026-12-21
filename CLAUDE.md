@@ -157,6 +157,11 @@ reason. Test fixtures don't matter.
   downloads, read-only refusals, LAN address answering, switching off closes
   the port. Not yet tried from a real second device or with the Windows
   firewall prompt.
+- Phones (2026-12-21): under 640 px wide the side menu becomes a bottom tab
+  bar and everything goes one column; inputs are 16 px so phones don't zoom.
+  `.app` has `grid-template-columns: minmax(0, 1fr)`; without it the page grows
+  to its widest content (the Settings form) instead of the window. Checked at
+  375 px through the dev server on every screen.
 - Explorer "show in folder" passes `/select,"path"` raw: Rust's own quoting
   made Explorer open Documents for paths with spaces.
 - "Listen only" only stops saving: the engine keeps running without file
