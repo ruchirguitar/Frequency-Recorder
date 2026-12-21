@@ -144,6 +144,22 @@ reason. Test fixtures don't matter.
   engine `notch` (must be a float; Q 10 default). The engine applies it after
   squelch, so it affects recordings and live audio. Choosing a CTCSS tone in
   the editor pre-fills the notch with it if it was off.
+- Transcription (2026-12-21, `transcribe.rs`): whisper-rs 0.16 (whisper.cpp
+  compiled into the backend) + symphonia for mp3. A thread started with the
+  supervisor takes the newest recording from the last 7 days that's wanted
+  (`settings.transcribe_nets` for nets, `Frequency.transcribe` otherwise) and
+  has no `<stem>.transcript.json`, and runs Whisper on each over separately
+  (from the segment log, 0.2 s padding, overs under 0.4 s skipped) so silence
+  can't make it invent text. mp3s are 8 kHz (engine MP3_RATE); `to_16k`
+  doubles them with a windowed-sinc half-band filter. Uses half the cores
+  (max 4) to leave the engine room. `recordings::companions` deletes the
+  transcript with its recording (delete and retention). Settings has the
+  switch, nets switch, language (`auto`/`en`/`gu`/`hi`) and model (files in
+  `<data>/models/`); `/api/transcription` gives the worker's status.
+  `app/.cargo/config.toml` sets GGML_NATIVE=OFF + AVX2: whisper.cpp otherwise
+  optimises for the CI machine's CPU and would crash on older PCs;
+  `cpu_supported()` refuses to load on CPUs without AVX2/FMA/F16C. Real-model
+  test: `WHISPER_TEST_MODEL=… WHISPER_TEST_AUDIO=… cargo test -- --ignored`.
 - Recordings shows a day summary (overs, time on air, per frequency, nets).
 - Activity (2026-12-21): `activity.rs` counts overs (segment-log starts;
   a clip without a log counts once) per frequency by local day and hour.

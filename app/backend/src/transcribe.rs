@@ -1,0 +1,562 @@
+//! Speech to text for finished recordings, with whisper.cpp (whisper-rs).
+//!
+//! A background thread picks the newest recording that should be transcribed
+//! and has no transcript yet, decodes it, and runs Whisper over each over
+//! separately (from its segment log) so the text lines up with the overs and
+//! silence between them can't make Whisper invent words. The result is written
+//! next to the mp3 as `<stem>.transcript.json`, which deleting or cleaning up
+//! the recording removes too.
+//!
+//! The engine's mp3s are 8 kHz (MP3_RATE); Whisper needs 16 kHz mono.
+
+use crate::recordings::{Over, Recording};
+use crate::station::Station;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const SAMPLE_RATE: u32 = 16_000;
+pub const LANGUAGES: [&str; 4] = ["auto", "en", "gu", "hi"];
+/// Recordings older than this are left alone, so switching transcription on
+/// doesn't start on months of backlog.
+pub const MAX_AGE_DAYS: f64 = 7.0;
+/// Audio either side of an over, so the first and last words aren't clipped.
+const PAD_SEC: f64 = 0.2;
+/// Overs shorter than this are a key-up or a squelch tail, not speech.
+const MIN_OVER_SEC: f64 = 0.4;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct OverText {
+    pub offset_sec: f64,
+    pub duration_sec: f64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Transcript {
+    /// Model file name, so a better model can redo old transcripts later.
+    pub model: String,
+    pub language: String,
+    pub overs: Vec<OverText>,
+    /// Set when the file couldn't be read; the recording is not retried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub fn transcript_path(mp3: &Path) -> PathBuf {
+    let stem = mp3.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    mp3.with_file_name(format!("{stem}.transcript.json"))
+}
+
+pub fn read(mp3: &Path) -> Option<Transcript> {
+    serde_json::from_str(&std::fs::read_to_string(transcript_path(mp3)).ok()?).ok()
+}
+
+fn write(mp3: &Path, t: &Transcript) -> std::io::Result<()> {
+    let path = transcript_path(mp3);
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(t).unwrap())?;
+    std::fs::rename(tmp, path)
+}
+
+// ---------- audio ----------
+
+/// Decodes an mp3 to mono f32 at its own sample rate.
+pub fn decode_mp3(path: &Path) -> Result<(Vec<f32>, u32), String> {
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::errors::Error;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("mp3");
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| format!("not an mp3 the app can read: {e}"))?;
+    let track = format.default_track(TrackType::Audio).ok_or("no audio in the file")?;
+    let track_id = track.id;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio in the file")?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|e| e.to_string())?;
+
+    let mut mono = Vec::new();
+    let mut rate = 0;
+    let mut frame: Vec<f32> = Vec::new();
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            // a recording cut short (power loss) still gives what it has
+            Err(Error::IoError(_)) => break,
+            Err(e) => return Err(e.to_string()),
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(buf) => {
+                rate = buf.spec().rate();
+                let ch = buf.spec().channels().count().max(1);
+                frame.resize(buf.samples_interleaved(), 0.0);
+                buf.copy_to_slice_interleaved(&mut frame);
+                mono.extend(frame.chunks(ch).map(|c| c.iter().sum::<f32>() / ch as f32));
+            }
+            Err(Error::DecodeError(_)) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if rate == 0 {
+        return Err("no audio in the file".into());
+    }
+    Ok((mono, rate))
+}
+
+/// Resamples mono audio to 16 kHz. 8 kHz (the engine's mp3 rate) doubles
+/// through a windowed-sinc half-band filter; other rates interpolate linearly.
+pub fn to_16k(x: &[f32], rate: u32) -> Vec<f32> {
+    match rate {
+        SAMPLE_RATE => x.to_vec(),
+        8000 => upsample_2x(x),
+        0 => Vec::new(),
+        r => {
+            let step = r as f64 / SAMPLE_RATE as f64;
+            let n = ((x.len() as f64) / step).floor() as usize;
+            (0..n)
+                .map(|i| {
+                    let pos = i as f64 * step;
+                    let j = pos as usize;
+                    let frac = (pos - j as f64) as f32;
+                    let a = x[j];
+                    let b = *x.get(j + 1).unwrap_or(&a);
+                    a + (b - a) * frac
+                })
+                .collect()
+        }
+    }
+}
+
+fn upsample_2x(x: &[f32]) -> Vec<f32> {
+    // The in-between samples are a windowed sinc interpolation of the
+    // neighbours (16 taps a side, Blackman window); the originals are kept.
+    const HALF: usize = 16;
+    let taps: Vec<f32> = (0..HALF)
+        .map(|k| {
+            let t = k as f64 + 0.5; // distance in input samples
+            let sinc = (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t);
+            let n = (HALF as f64 - 0.5 + t) / (2.0 * HALF as f64 - 1.0); // 0..1 across the window
+            let w = 0.42 - 0.5 * (2.0 * std::f64::consts::PI * n).cos() + 0.08 * (4.0 * std::f64::consts::PI * n).cos();
+            (sinc * w) as f32
+        })
+        .collect();
+    let sum: f32 = taps.iter().sum::<f32>() * 2.0;
+    let at = |i: isize| -> f32 { if i < 0 || i as usize >= x.len() { 0.0 } else { x[i as usize] } };
+    let mut out = Vec::with_capacity(x.len() * 2);
+    for i in 0..x.len() {
+        out.push(x[i]);
+        let mut acc = 0.0;
+        for (k, &c) in taps.iter().enumerate() {
+            acc += c * (at(i as isize - k as isize) + at(i as isize + 1 + k as isize));
+        }
+        out.push(acc / sum);
+    }
+    out
+}
+
+// ---------- recognising ----------
+
+/// Turns 16 kHz mono audio into text. Whisper in the app; a fake in tests.
+pub trait Recognizer {
+    fn recognize(&mut self, audio: &[f32], language: &str) -> Result<String, String>;
+}
+
+/// Transcribes one recording over by over. A file without a segment log is
+/// one over.
+pub fn transcribe(r: &mut dyn Recognizer, mp3: &Path, overs: &[Over], model: &str, language: &str) -> Transcript {
+    let mut t = Transcript { model: model.into(), language: language.into(), ..Default::default() };
+    let audio = match decode_mp3(mp3) {
+        Ok((x, rate)) => to_16k(&x, rate),
+        Err(e) => {
+            t.error = Some(e);
+            return t;
+        }
+    };
+    let total = audio.len() as f64 / SAMPLE_RATE as f64;
+    let spans: Vec<(f64, f64)> = if overs.is_empty() { vec![(0.0, total)] } else { overs.iter().map(|o| (o.offset_sec, o.duration_sec)).collect() };
+    for (offset, duration) in spans {
+        let mut text = String::new();
+        if duration >= MIN_OVER_SEC {
+            let from = (((offset - PAD_SEC).max(0.0)) * SAMPLE_RATE as f64).round() as usize;
+            let to = (((offset + duration + PAD_SEC) * SAMPLE_RATE as f64).round() as usize).min(audio.len());
+            if to > from {
+                match r.recognize(&audio[from..to], language) {
+                    Ok(s) => text = s,
+                    Err(e) => t.error = Some(e),
+                }
+            }
+        }
+        t.overs.push(OverText { offset_sec: offset, duration_sec: duration, text });
+    }
+    t
+}
+
+/// Whether the station wants this recording transcribed.
+pub fn wanted(station: &Station, rec: &Recording) -> bool {
+    if rec.net.is_some() {
+        return station.settings.transcribe_nets;
+    }
+    station.frequencies.iter().any(|f| f.transcribe && crate::station::fmt_mhz(f.mhz) == rec.freq)
+}
+
+/// Recordings still to do, newest first.
+pub fn pending<'a>(recs: &'a [Recording], station: &Station, base: &Path, now_unix: f64) -> Vec<&'a Recording> {
+    let mut out: Vec<&Recording> = recs
+        .iter()
+        .filter(|r| now_unix - r.start_unix <= MAX_AGE_DAYS * 86400.0)
+        .filter(|r| wanted(station, r))
+        .filter(|r| !transcript_path(&base.join(&r.path)).exists())
+        .collect();
+    out.sort_by(|a, b| b.start_unix.total_cmp(&a.start_unix));
+    out
+}
+
+/// whisper.cpp is built for AVX2 (see app/.cargo/config.toml); older
+/// processors would crash in it, so they get a message instead.
+pub fn cpu_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
+pub struct Whisper {
+    state: whisper_rs::WhisperState,
+    threads: i32,
+}
+
+impl Whisper {
+    pub fn load(model: &Path) -> Result<Whisper, String> {
+        whisper_rs::install_logging_hooks(); // keeps whisper.cpp quiet on stderr
+        let path = model.to_str().ok_or("the model's path is not valid text")?;
+        let ctx = whisper_rs::WhisperContext::new_with_params(path, whisper_rs::WhisperContextParameters::default()).map_err(|e| format!("could not load the model: {e}"))?;
+        let state = ctx.create_state().map_err(|e| e.to_string())?;
+        // leave half the cores to the receiver: it drops audio if starved
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        Ok(Whisper { state, threads: (cores / 2).clamp(1, 4) as i32 })
+    }
+}
+
+impl Recognizer for Whisper {
+    fn recognize(&mut self, audio: &[f32], language: &str) -> Result<String, String> {
+        // Whisper works on 30 s windows and gets unreliable on very short input
+        let mut padded;
+        let audio = if audio.len() < SAMPLE_RATE as usize {
+            padded = audio.to_vec();
+            padded.resize(SAMPLE_RATE as usize, 0.0);
+            &padded[..]
+        } else {
+            audio
+        };
+        let mut p = whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
+        p.set_n_threads(self.threads);
+        p.set_language(Some(language));
+        p.set_no_context(true);
+        p.set_suppress_blank(true);
+        p.set_no_speech_thold(0.6);
+        p.set_print_special(false);
+        p.set_print_progress(false);
+        p.set_print_realtime(false);
+        p.set_print_timestamps(false);
+        self.state.full(p, audio).map_err(|e| e.to_string())?;
+        let mut words = Vec::new();
+        for seg in self.state.as_iter() {
+            if seg.no_speech_probability() > 0.6 {
+                continue;
+            }
+            let s = seg.to_str_lossy().map_err(|e| e.to_string())?;
+            let s = s.trim();
+            if !s.is_empty() && !is_noise_marker(s) {
+                words.push(s.to_string());
+            }
+        }
+        Ok(words.join(" "))
+    }
+}
+
+/// Whisper's labels for non-speech: "[BLANK_AUDIO]", "(static)", "[Music]".
+fn is_noise_marker(s: &str) -> bool {
+    let s = s.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    (s.starts_with('[') && s.ends_with(']')) || (s.starts_with('(') && s.ends_with(')')) || (s.starts_with('*') && s.ends_with('*'))
+}
+
+// ---------- the background worker ----------
+
+#[derive(Clone, Debug, Serialize, Default, PartialEq)]
+pub struct Status {
+    /// "off", "unsupported", "no_model", "loading", "idle" or "working".
+    pub state: String,
+    /// The recording being transcribed now, relative to the recordings folder.
+    pub current: Option<String>,
+    pub waiting: usize,
+    pub done_today: usize,
+    pub last_error: Option<String>,
+}
+
+pub fn models_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("models")
+}
+
+/// Model files present, by name.
+pub fn installed_models(data_dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(models_dir(data_dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .filter(|n| n.ends_with(".bin"))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Runs forever on its own thread, one recording at a time.
+pub fn spawn(app: Arc<crate::AppState>) {
+    std::thread::Builder::new()
+        .name("transcribe".into())
+        .spawn(move || worker(app))
+        .expect("could not start the transcription thread");
+}
+
+fn worker(app: Arc<crate::AppState>) {
+    let set = |s: Status| *app.transcription.lock().unwrap() = s;
+    let mut loaded: Option<(String, Whisper)> = None;
+    let mut done_today = (0usize, 0i64);
+    // kept until the next success, so the status line can show it
+    let mut last_error: Option<String> = None;
+    loop {
+        let station = app.station();
+        let st = &station.settings;
+        let day = chrono::Local::now().timestamp() / 86400;
+        if done_today.1 != day {
+            done_today = (0, day);
+        }
+        let base = Status { done_today: done_today.0, last_error: last_error.clone(), ..Default::default() };
+        if !st.transcription {
+            loaded = None;
+            set(Status { state: "off".into(), ..base });
+            std::thread::sleep(Duration::from_secs(5));
+            continue;
+        }
+        if !cpu_supported() {
+            set(Status { state: "unsupported".into(), ..base });
+            std::thread::sleep(Duration::from_secs(60));
+            continue;
+        }
+        let model_path = models_dir(&app.paths.data_dir).join(&st.transcribe_model);
+        if st.transcribe_model.is_empty() || !model_path.is_file() {
+            loaded = None;
+            set(Status { state: "no_model".into(), ..base });
+            std::thread::sleep(Duration::from_secs(5));
+            continue;
+        }
+        if loaded.as_ref().map(|(name, _)| name != &st.transcribe_model).unwrap_or(true) {
+            loaded = None;
+            set(Status { state: "loading".into(), ..base.clone() });
+            match Whisper::load(&model_path) {
+                Ok(w) => loaded = Some((st.transcribe_model.clone(), w)),
+                Err(e) => {
+                    last_error = Some(e);
+                    set(Status { state: "no_model".into(), last_error: last_error.clone(), ..base });
+                    std::thread::sleep(Duration::from_secs(30));
+                    continue;
+                }
+            }
+        }
+        let dir = app.recordings_dir();
+        let recs = crate::recordings::scan(&dir);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let todo = pending(&recs, &station, &dir, now);
+        let Some(rec) = todo.first() else {
+            set(Status { state: "idle".into(), ..base });
+            std::thread::sleep(Duration::from_secs(15));
+            continue;
+        };
+        set(Status { state: "working".into(), current: Some(rec.path.clone()), waiting: todo.len() - 1, ..base.clone() });
+        let (model_name, whisper) = loaded.as_mut().unwrap();
+        let mp3 = dir.join(&rec.path);
+        let t = transcribe(whisper, &mp3, &rec.overs, model_name, &st.transcribe_language);
+        let error = t.error.clone();
+        if let Err(e) = write(&mp3, &t) {
+            // the folder is read-only or full: wait rather than spin on it
+            last_error = Some(format!("could not save the transcript: {e}"));
+            set(Status { state: "idle".into(), last_error: last_error.clone(), ..base });
+            std::thread::sleep(Duration::from_secs(60));
+            continue;
+        }
+        done_today.0 += 1;
+        last_error = error.map(|e| format!("{}: {e}", rec.path));
+    }
+}
+
+pub type Shared = Mutex<Status>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::station::{Frequency, Settings};
+
+    fn sine(freq: f32, rate: u32, secs: f32) -> Vec<f32> {
+        (0..(rate as f32 * secs) as usize).map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / rate as f32).sin() * 0.5).collect()
+    }
+
+    fn crossings(x: &[f32]) -> usize {
+        x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count()
+    }
+
+    #[test]
+    fn upsampling_8k_keeps_pitch_and_level() {
+        let x = sine(1000.0, 8000, 1.0);
+        let y = to_16k(&x, 8000);
+        assert_eq!(y.len(), 16000);
+        assert!((crossings(&y) as i32 - 1000).abs() <= 1, "{}", crossings(&y));
+        let peak = y[1000..15000].iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!((peak - 0.5).abs() < 0.02, "peak {peak}");
+        // the new samples sit on the sine, not halfway to zero
+        for i in (2001..2100).step_by(2) {
+            let want = (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 16000.0).sin() * 0.5;
+            assert!((y[i] - want).abs() < 0.01, "sample {i}: {} vs {want}", y[i]);
+        }
+    }
+
+    #[test]
+    fn other_rates_resample_linearly() {
+        assert_eq!(to_16k(&sine(440.0, 16000, 0.5), 16000).len(), 8000);
+        let y = to_16k(&sine(440.0, 22050, 1.0), 22050);
+        assert!((y.len() as i32 - 16000).abs() <= 1);
+        assert!((crossings(&y) as i32 - 440).abs() <= 1);
+    }
+
+    #[test]
+    fn decodes_the_engines_8k_mp3s() {
+        // 1 s of 440 Hz, 8 kHz mono, 16 kbit/s: what the engine writes
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone_8k.mp3");
+        let (x, rate) = decode_mp3(&path).unwrap();
+        assert_eq!(rate, 8000);
+        assert!((7000..9500).contains(&x.len()), "{} samples", x.len());
+        let mid = &x[2000..6000];
+        assert!((crossings(mid) as i32 - 220).abs() <= 3, "{}", crossings(mid));
+        assert!(decode_mp3(Path::new("no such file.mp3")).is_err());
+    }
+
+    struct Fake(Vec<usize>);
+    impl Recognizer for Fake {
+        fn recognize(&mut self, audio: &[f32], language: &str) -> Result<String, String> {
+            self.0.push(audio.len());
+            Ok(format!("{language} {}", audio.len()))
+        }
+    }
+
+    #[test]
+    fn transcribes_each_over_with_padding_and_skips_blips() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone_8k.mp3");
+        let overs = vec![
+            Over { start_unix: 0.0, offset_sec: 0.0, duration_sec: 0.5 },
+            Over { start_unix: 0.0, offset_sec: 0.6, duration_sec: 0.2 },
+        ];
+        let mut fake = Fake(vec![]);
+        let t = transcribe(&mut fake, &path, &overs, "ggml-tiny.bin", "gu");
+        assert_eq!(t.error, None);
+        assert_eq!(t.overs.len(), 2);
+        assert_eq!(fake.0, vec![(0.7 * 16000.0) as usize], "0.5 s + 0.2 s padding after; none before the start");
+        assert_eq!(t.overs[0].text, "gu 11200");
+        assert_eq!(t.overs[1], OverText { offset_sec: 0.6, duration_sec: 0.2, text: String::new() });
+        assert_eq!((t.model.as_str(), t.language.as_str()), ("ggml-tiny.bin", "gu"));
+
+        let whole = transcribe(&mut Fake(vec![]), &path, &[], "m", "en");
+        assert_eq!(whole.overs.len(), 1, "no segment log: the whole file is one over");
+        let bad = transcribe(&mut Fake(vec![]), Path::new("missing.mp3"), &overs, "m", "en");
+        assert!(bad.error.is_some() && bad.overs.is_empty());
+    }
+
+    fn rec(path: &str, freq: &str, net: Option<&str>, start: f64) -> Recording {
+        Recording { path: path.into(), freq: freq.into(), net: net.map(String::from), start_unix: start, duration_sec: None, bytes: 0, overs: vec![] }
+    }
+
+    #[test]
+    fn picks_wanted_recordings_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = 2_000_000_000.0;
+        let mut station = Station { frequencies: vec![Frequency { mhz: 145.4, transcribe: true, ..Default::default() }, Frequency { mhz: 145.5, ..Default::default() }], settings: Settings::default(), ..Default::default() };
+        let recs = vec![
+            rec("145.400/a.mp3", "145.400", None, now - 3600.0),
+            rec("145.400/b.mp3", "145.400", None, now - 60.0),
+            rec("145.500/c.mp3", "145.500", None, now - 60.0),
+            rec("Nets/Morning/d.mp3", "145.500", Some("Morning"), now - 120.0),
+            rec("145.400/old.mp3", "145.400", None, now - 8.0 * 86400.0),
+            rec("145.400/done.mp3", "145.400", None, now - 30.0),
+        ];
+        std::fs::create_dir_all(dir.path().join("145.400")).unwrap();
+        std::fs::write(transcript_path(&dir.path().join("145.400/done.mp3")), "{}").unwrap();
+
+        let paths = |s: &Station| pending(&recs, s, dir.path(), now).iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&station), vec!["145.400/b.mp3", "Nets/Morning/d.mp3", "145.400/a.mp3"]);
+        station.settings.transcribe_nets = false;
+        assert_eq!(paths(&station), vec!["145.400/b.mp3", "145.400/a.mp3"]);
+    }
+
+    #[test]
+    fn noise_markers_are_dropped() {
+        for s in ["[BLANK_AUDIO]", "(static)", "[Music]", " *beep* ", "(  )."] {
+            assert!(is_noise_marker(s), "{s}");
+        }
+        for s in ["VU22PR this is", "QSL (copy)", "73"] {
+            assert!(!is_noise_marker(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn transcripts_round_trip_and_list_installed_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let mp3 = dir.path().join("145.400_20261221_070000.mp3");
+        let t = Transcript { model: "m.bin".into(), language: "hi".into(), overs: vec![OverText { offset_sec: 1.0, duration_sec: 2.0, text: "नमस्ते".into() }], error: None };
+        write(&mp3, &t).unwrap();
+        assert!(dir.path().join("145.400_20261221_070000.transcript.json").is_file());
+        assert_eq!(read(&mp3), Some(t));
+
+        assert!(installed_models(dir.path()).is_empty());
+        std::fs::create_dir_all(models_dir(dir.path())).unwrap();
+        for n in ["ggml-small.bin", "ggml-base.bin", "notes.txt", "ggml-small.bin.part"] {
+            std::fs::write(models_dir(dir.path()).join(n), "x").unwrap();
+        }
+        assert_eq!(installed_models(dir.path()), vec!["ggml-base.bin", "ggml-small.bin"]);
+    }
+
+    /// Real Whisper, run by hand:
+    /// WHISPER_TEST_MODEL=ggml-tiny.bin WHISPER_TEST_AUDIO=speech_8k.mp3 cargo test -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn whisper_transcribes_real_speech() {
+        let model = std::env::var("WHISPER_TEST_MODEL").unwrap();
+        let audio = std::env::var("WHISPER_TEST_AUDIO").unwrap();
+        let expect = std::env::var("WHISPER_TEST_EXPECT").unwrap_or_default().to_lowercase();
+        let lang = std::env::var("WHISPER_TEST_LANG").unwrap_or_else(|_| "en".into());
+        let mut w = Whisper::load(Path::new(&model)).unwrap();
+        let started = std::time::Instant::now();
+        let t = transcribe(&mut w, Path::new(&audio), &[], "test", &lang);
+        println!("{:.1} s: {:?}", started.elapsed().as_secs_f64(), t);
+        assert!(t.error.is_none());
+        for word in expect.split_whitespace() {
+            assert!(t.overs[0].text.to_lowercase().contains(word), "missing {word:?} in {:?}", t.overs[0].text);
+        }
+    }
+}

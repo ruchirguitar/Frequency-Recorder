@@ -31,6 +31,11 @@ pub struct Recording {
     pub overs: Vec<Over>,
 }
 
+/// Files that belong to a recording and go when it goes.
+pub fn companions(mp3: &Path) -> [PathBuf; 2] {
+    [segment_log_for(mp3), crate::transcribe::transcript_path(mp3)]
+}
+
 pub fn segment_log_for(mp3: &Path) -> PathBuf {
     let stem = mp3.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     mp3.with_file_name(format!("{stem}.segments.tsv"))
@@ -137,7 +142,9 @@ pub fn apply_retention(base: &Path, days: u32, now: SystemTime) -> usize {
     let mut deleted = 0;
     for path in expired(base, days, now) {
         if std::fs::remove_file(&path).is_ok() {
-            let _ = std::fs::remove_file(segment_log_for(&path));
+            for c in companions(&path) {
+                let _ = std::fs::remove_file(c);
+            }
             deleted += 1;
         }
     }
@@ -147,7 +154,7 @@ pub fn apply_retention(base: &Path, days: u32, now: SystemTime) -> usize {
 #[derive(Debug, PartialEq, serde::Serialize)]
 pub struct RetentionPreview {
     pub recordings: usize,
-    /// Including their segment logs.
+    /// Including their segment logs and transcripts.
     pub bytes: u64,
 }
 
@@ -156,7 +163,7 @@ pub struct RetentionPreview {
 pub fn retention_preview(base: &Path, days: u32, now: SystemTime) -> RetentionPreview {
     let paths = expired(base, days, now);
     let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    let bytes = paths.iter().map(|p| size(p) + size(&segment_log_for(p))).sum();
+    let bytes = paths.iter().map(|p| size(p) + companions(p).iter().map(|c| size(c)).sum::<u64>()).sum();
     RetentionPreview { recordings: paths.len(), bytes }
 }
 
