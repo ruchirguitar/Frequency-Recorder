@@ -277,3 +277,25 @@ async fn other_devices_need_the_password() {
     let (s, _, _) = remote_call(&f.app, "GET", "/api/status", Some(&cookie), None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn retention_preview_endpoint() {
+    let f = fixture();
+    let clip = f.dir.path().join("rec/145.400/2026/11/12/a.mp3");
+    std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+    std::fs::write(&clip, "1234").unwrap();
+    // Nothing is older than 30 days yet.
+    let (s, v) = call_json(&f.app, "GET", "/api/retention-preview?days=30", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v, json!({"days": 30, "recordings": 0, "bytes": 0}));
+    let (s, _) = call_json(&f.app, "GET", "/api/retention-preview?days=99999", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn status_reports_disk_space_and_whether_it_is_low() {
+    let f = fixture();
+    let (_, v) = call_json(&f.app, "GET", "/api/status", None).await;
+    assert!(v["disk"]["low"].is_boolean());
+    assert!(v["disk"]["total_bytes"].is_number());
+}

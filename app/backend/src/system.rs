@@ -15,6 +15,25 @@ pub fn free_space(dir: &Path) -> Option<u64> {
     None
 }
 
+/// Size of the drive holding `dir` (or its nearest existing parent).
+pub fn total_space(dir: &Path) -> Option<u64> {
+    let mut p = Some(dir);
+    while let Some(d) = p {
+        if d.exists() {
+            return fs2::total_space(d).ok();
+        }
+        p = d.parent();
+    }
+    None
+}
+
+/// Under 2 GB or under a tenth of the drive free. The engine stops writing
+/// when the drive is full, so warn well before.
+pub fn disk_is_low(free: u64, total: Option<u64>) -> bool {
+    const FLOOR: u64 = 2 * 1024 * 1024 * 1024;
+    free < FLOOR || total.is_some_and(|t| free.saturating_mul(10) < t)
+}
+
 /// Opens `dir` in the file manager, with `file` selected when given.
 pub fn reveal(dir: &Path, file: Option<&Path>) -> std::io::Result<()> {
     #[cfg(windows)]
@@ -88,5 +107,21 @@ pub fn set_autostart(exe: &Path, enabled: bool) -> Result<(), String> {
     {
         let _ = (exe, enabled);
         Err("Starting with the system is only available on Windows.".into())
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::*;
+
+    const GB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn low_under_2_gb_or_under_a_tenth_free() {
+        assert!(disk_is_low(GB, Some(500 * GB)), "1 GB of 500 GB");
+        assert!(disk_is_low(5 * GB, Some(100 * GB)), "5% free");
+        assert!(!disk_is_low(50 * GB, Some(500 * GB)));
+        assert!(!disk_is_low(3 * GB, Some(16 * GB)), "small drive, plenty left for its size");
+        assert!(!disk_is_low(50 * GB, None), "unknown size: only the 2 GB floor applies");
     }
 }

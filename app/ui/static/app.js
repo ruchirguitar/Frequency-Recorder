@@ -165,6 +165,7 @@ function updateChrome() {
   net.textContent = status.active_nets.length ? `● ${status.active_nets.join(", ")}` : "";
   $("#window-text").textContent = status.plan ? `Watching ${status.plan.low_mhz.toFixed(2)} – ${status.plan.high_mhz.toFixed(2)} MHz` : "";
   $("#disk-box").innerHTML = `<b>Recordings</b>${bytes(status.disk.used_bytes)} used<br>${status.disk.free_bytes != null ? bytes(status.disk.free_bytes) + " free" : ""}`;
+  $("#disk-box").classList.toggle("low", !!status.disk.low);
   const banners = $("#banners");
   if (banners) banners.innerHTML = bannerHtml();
 }
@@ -1550,11 +1551,29 @@ document.addEventListener("click", (e) => {
   if (el && actions[el.dataset.act] && !el.disabled) actions[el.dataset.act](el);
 });
 
+// Shortening how long recordings are kept deletes them within the hour, so say
+// how much will go before saving.
+async function confirmRetention(days) {
+  if (!days) return true;
+  try {
+    const p = await api(`/api/retention-preview?days=${days}`);
+    if (!p.recordings) return true;
+    return confirm(`${p.recordings} everyday recording${p.recordings === 1 ? " is" : "s are"} older than ${days} days (${bytes(p.bytes)}). They'll be deleted within the hour. Net recordings are kept.\n\nContinue?`);
+  } catch (err) {
+    toast(err.message, true);
+    return false;
+  }
+}
+
 document.addEventListener("change", async (e) => {
   const el = e.target;
   if (el.dataset.setting || el.dataset.recording) {
     const next = clone(station);
     const value = el.dataset.num !== undefined ? Number(el.value) : el.value;
+    if (el.dataset.setting === "retention_days" && !(await confirmRetention(value))) {
+      el.value = station.settings.retention_days;
+      return;
+    }
     if (el.dataset.setting) next.settings[el.dataset.setting] = value; else next.recording[el.dataset.recording] = value;
     await saveStation(next);
   }
