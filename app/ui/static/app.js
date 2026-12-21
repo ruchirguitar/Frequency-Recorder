@@ -935,15 +935,7 @@ async function loadTranscription() {
   if (route.name !== "settings" || !$("#tx-status")) return;
   let info;
   try { info = await api("/api/transcription"); } catch (e) { $("#tx-status").textContent = e.message; return; }
-  const sel = $("#s-tx-model");
-  if (sel && document.activeElement !== sel) {
-    const cur = station.settings.transcribe_model;
-    const names = [...new Set([...info.models, ...(cur ? [cur] : [])])];
-    sel.innerHTML = `<option value="">None</option>` + names.map((n) => `<option value="${esc(n)}" ${n === cur ? "selected" : ""}>${esc(n)}${info.models.includes(n) ? "" : " (missing)"}</option>`).join("");
-    $("#tx-models-hint").innerHTML = info.models.length
-      ? `Models are kept in <span class="mono">${esc(info.models_dir)}</span>`
-      : `No model yet. Put a Whisper model file (ggml-….bin) in <span class="mono">${esc(info.models_dir)}</span>`;
-  }
+  renderModels(info);
   const st = info.status;
   const text = !info.cpu_supported ? "This PC's processor is too old for transcription: it needs AVX2 (most PCs from 2015 on have it)."
     : {
@@ -955,7 +947,53 @@ async function loadTranscription() {
       working: `Transcribing ${st.current || ""}${st.waiting ? ` · ${st.waiting} waiting` : ""}`,
     }[st.state] || st.state;
   $("#tx-status").textContent = text + (st.last_error ? ` Last problem: ${st.last_error}` : "");
-  txTimer = setTimeout(loadTranscription, 3000);
+  txTimer = setTimeout(loadTranscription, info.download && ["downloading", "retrying", "checking"].includes(info.download.state) ? 1000 : 3000);
+}
+
+function renderModels(info) {
+  const box = $("#tx-models");
+  if (!box) return;
+  const cur = station.settings.transcribe_model;
+  const dl = info.download;
+  const active = dl && ["downloading", "retrying", "checking"].includes(dl.state);
+  const mb = (n) => `${Math.round(n / 1e6)} MB`;
+  const row = (file, title, note, size, opts = {}) => {
+    const installed = info.models.includes(file);
+    const mine = dl && dl.file === file;
+    let right;
+    if (mine && active) {
+      const pct = dl.total ? Math.floor((dl.bytes / dl.total) * 100) : 0;
+      const what = dl.state === "checking" ? "Checking…" : dl.state === "retrying" ? `Connection dropped, retrying · ${pct}%` : `${mb(dl.bytes)} of ${mb(dl.total)} · ${pct}%`;
+      right = `<div class="dl-bar"><i style="width:${pct}%"></i></div><span class="hint">${what}</span><button class="btn" type="button" data-act="model-cancel">Cancel</button>`;
+    } else if (installed) {
+      right = (file === cur ? `<span class="tag amber">In use</span>` : `<button class="btn rw" type="button" data-act="model-use" data-file="${esc(file)}">Use</button>`)
+        + `<button class="btn ghost icon rw" type="button" data-act="model-delete" data-file="${esc(file)}" aria-label="Delete ${esc(title)}">${ICON.trash}</button>`;
+    } else if (opts.catalog) {
+      right = `<button class="btn rw ${opts.recommended ? "primary" : ""}" type="button" data-act="model-download" data-file="${esc(file)}" ${active ? "disabled" : ""}>Download ${size ? mb(size) : ""}</button>`;
+    } else {
+      right = `<span class="hint">Missing</span>`;
+    }
+    const failed = mine && ["failed", "cancelled"].includes(dl.state) && !installed;
+    return `<div class="model ${file === cur ? "current" : ""}">
+      <div class="text"><div class="title">${esc(title)}${opts.recommended ? ` <span class="tag">Recommended for Gujarati and Hindi</span>` : ""}</div>
+        <div class="sub">${esc(note)}</div>
+        ${failed && dl.error ? `<div class="hint bad">${esc(dl.error)}</div>` : ""}${failed && dl.state === "cancelled" ? `<div class="hint">Cancelled. Downloading again carries on from ${mb(dl.bytes)}.</div>` : ""}</div>
+      <div class="model-act">${right}</div></div>`;
+  };
+  const known = new Set(info.catalog.map((m) => m.file));
+  const others = [...new Set([...info.models, ...(cur ? [cur] : [])])].filter((f) => !known.has(f));
+  box.innerHTML = info.catalog.map((m) => row(m.file, m.label, m.note, m.bytes, { catalog: true, recommended: m.recommended })).join("")
+    + others.map((f) => row(f, f, "Added by hand to the models folder.", 0)).join("");
+  $("#tx-models-hint").innerHTML = `Downloaded from the whisper.cpp project on Hugging Face and checked before use. Kept in <span class="mono">${esc(info.models_dir)}</span>`;
+  // a finished download becomes the model in use when none is chosen yet
+  if (dl && dl.state === "done" && !cur && info.models.includes(dl.file) && !client.read_only) useModel(dl.file);
+}
+
+async function useModel(file) {
+  const next = clone(station);
+  next.settings.transcribe_model = file;
+  await saveStation(next);
+  loadTranscription();
 }
 
 function transcriptHtml(rec) {
@@ -1351,10 +1389,10 @@ function viewSettings(main) {
         <div class="field"><label for="s-tx-lang">Language</label>
           <select id="s-tx-lang" data-setting="transcribe_language">${opt(["auto", "en", "gu", "hi"], s.transcribe_language || "auto", (v) => TX_LANGS[v])}</select>
           <span class="hint">Auto works out the language of each over, for nets that switch between them.</span></div>
-        <div class="field"><label for="s-tx-model">Model</label>
-          <select id="s-tx-model" data-setting="transcribe_model"><option value="">None</option></select>
-          <span class="hint" id="tx-models-hint"></span></div>
       </div>
+      <div class="field"><span class="label">Model</span>
+        <div class="models" id="tx-models"></div>
+        <span class="hint" id="tx-models-hint"></span></div>
       <div class="hint" id="tx-status" aria-live="polite"></div>
     </div></section>
 
@@ -1461,6 +1499,18 @@ const actions = {
     const delta = Number(el.dataset.delta);
     recDay = delta ? startOfDay(new Date(recDay.getTime() + delta * 86400000 + 3600000)) : startOfDay(new Date());
     loadDay();
+  },
+  async "model-download"(el) {
+    try { await api("/api/transcription/download", { method: "POST", body: { file: el.dataset.file } }); } catch (e) { toast(e.message, true); }
+    loadTranscription();
+  },
+  async "model-cancel"() { await api("/api/transcription/download/cancel", { method: "POST" }); loadTranscription(); },
+  "model-use"(el) { useModel(el.dataset.file); },
+  async "model-delete"(el) {
+    if (!confirm(`Delete ${el.dataset.file}? You can download it again later.`)) return;
+    try { await api(`/api/transcription/models/${encodeURIComponent(el.dataset.file)}`, { method: "DELETE" }); } catch (e) { toast(e.message, true); }
+    if (station.settings.transcribe_model === el.dataset.file) { const next = clone(station); next.settings.transcribe_model = ""; await saveStation(next); }
+    loadTranscription();
   },
   "rec-filter"(el) { $("#rec-filters").dataset.filter = el.dataset.value; drawDay(); },
   "play-at"(el) {

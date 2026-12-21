@@ -339,3 +339,27 @@ async fn transcription_settings_and_status() {
     station["settings"]["transcribe_model"] = json!("ggml-small.bin");
     assert_eq!(call_json(&f.app, "PUT", "/api/station", Some(station)).await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn model_downloads_only_from_the_catalog_and_deletes_only_models() {
+    let f = fixture();
+    let (_, v) = call_json(&f.app, "GET", "/api/transcription", None).await;
+    let catalog = v["catalog"].as_array().unwrap();
+    assert!(catalog.iter().any(|m| m["recommended"] == true));
+    assert!(catalog.iter().all(|m| m.get("sha256").is_none()), "checksums stay server-side");
+    assert_eq!(v["download"], Value::Null);
+
+    let (s, _) = call_json(&f.app, "POST", "/api/transcription/download", Some(json!({"file": "../../evil.bin"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let models = f.dir.path().join("data/models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("ggml-mine.bin"), "x").unwrap();
+    std::fs::write(f.dir.path().join("data/station.json"), "{}").unwrap();
+    assert_eq!(call(&f.app, "DELETE", "/api/transcription/models/station.json", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&f.app, "DELETE", "/api/transcription/models/..%2Fstation.json", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&f.app, "DELETE", "/api/transcription/models/ggml-mine.bin", None).await.0, StatusCode::OK);
+    assert!(!models.join("ggml-mine.bin").exists());
+    assert!(f.dir.path().join("data/station.json").exists());
+    assert_eq!(call_json(&f.app, "POST", "/api/transcription/download/cancel", None).await.0, StatusCode::OK);
+}
