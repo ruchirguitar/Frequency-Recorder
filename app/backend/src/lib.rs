@@ -8,6 +8,7 @@ pub mod live;
 pub mod process;
 pub mod recordings;
 pub mod remote;
+pub mod search;
 pub mod spectrum;
 pub mod station;
 pub mod supervisor;
@@ -403,6 +404,21 @@ async fn list_recordings(State(app): State<Shared>, Query(q): Query<RecordingsQu
 }
 
 #[derive(Deserialize)]
+struct SearchQuery {
+    q: Option<String>,
+}
+
+async fn search_transcripts(State(app): State<Shared>, Query(q): Query<SearchQuery>) -> ApiResult {
+    let query = q.q.unwrap_or_default();
+    if query.chars().count() > 200 {
+        return Err(bad_request("The search is too long."));
+    }
+    let base = app.recordings_dir();
+    let results = blocking(move || search::search_folder(&base, &query)).await?;
+    Ok(Json(serde_json::to_value(results).unwrap()))
+}
+
+#[derive(Deserialize)]
 struct ActivityQuery {
     /// The viewer's offset from UTC in minutes (India: 330), so hours and days are theirs.
     utc_offset_min: Option<i64>,
@@ -553,6 +569,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/recording", post(post_recording))
         .route("/api/recordings", get(list_recordings))
         .route("/api/activity", get(get_activity))
+        .route("/api/search", get(search_transcripts))
         .route("/api/transcription", get(get_transcription))
         .route("/api/retention-preview", get(retention_preview))
         .route("/api/recordings/*relpath", delete(delete_recording))

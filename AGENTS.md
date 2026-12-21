@@ -160,6 +160,14 @@ reason. Test fixtures don't matter.
   optimises for the CI machine's CPU and would crash on older PCs;
   `cpu_supported()` refuses to load on CPUs without AVX2/FMA/F16C. Real-model
   test: `WHISPER_TEST_MODEL=… WHISPER_TEST_AUDIO=… cargo test -- --ignored`.
+- Transcript search (2026-12-22, `search.rs`): `GET /api/search?q=` scans the
+  `.transcript.json` files (no index: transcripts only cover a week) and
+  returns overs whose text has every query word as a substring, newest
+  first, at most 200 (`total` counts all). Text is folded (lower case,
+  punctuation incl. `।` to spaces) but Indic vowel signs and viramas are
+  kept: SQLite FTS5's unicode61 tokenizer was rejected because it treats
+  them as diacritics. UI: a search box on Recordings -> `#/search?q=`; a hit
+  plays its recording from that over.
 - Recordings shows a day summary (overs, time on air, per frequency, nets).
 - Activity (2026-12-21): `activity.rs` counts overs (segment-log starts;
   a clip without a log counts once) per frequency by local day and hour.

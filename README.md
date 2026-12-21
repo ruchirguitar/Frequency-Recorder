@@ -56,6 +56,9 @@ frequencies. Some parts haven't been tried by hand yet (see
   this PC with Whisper (nothing is sent anywhere). English, Gujarati and
   Hindi, or Auto to detect each over's language. The text appears under
   each recording; click a time to hear that over.
+- **Search.** Find who said what: search the transcripts for a callsign, a
+  name or a word, in English, Gujarati or Hindi, and click a result to hear
+  that over.
 - **Other devices on your network.** Phones, tablets and other PCs on the
   same Wi-Fi can open the app with a password, optionally as *watch and
   listen only*.

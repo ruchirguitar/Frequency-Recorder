@@ -279,6 +279,29 @@ async fn other_devices_need_the_password() {
 }
 
 #[tokio::test]
+async fn search_finds_transcribed_overs() {
+    let f = fixture();
+    let clip = f.dir.path().join("rec/145.400/2026/11/12/145.400_20261112_070201.mp3");
+    std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+    std::fs::write(&clip, b"ID3").unwrap();
+    let t = crate::transcribe::Transcript {
+        model: "m".into(),
+        language: "hi".into(),
+        overs: vec![crate::transcribe::OverText { offset_sec: 4.0, duration_sec: 2.0, text: "नमस्ते, VU22PR यहाँ".into() }],
+        ..Default::default()
+    };
+    crate::transcribe::write(&clip, &t).unwrap();
+
+    let (s, v) = call_json(&f.app, "GET", "/api/search?q=vu22pr%20%E0%A4%A8%E0%A4%AE%E0%A4%B8%E0%A5%8D%E0%A4%A4%E0%A5%87", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["total"].as_u64(), v["searched"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(v["hits"][0]["path"], "145.400/2026/11/12/145.400_20261112_070201.mp3");
+    assert_eq!(v["hits"][0]["offset_sec"], 4.0);
+    assert_eq!(call_json(&f.app, "GET", "/api/search?q=vu3", None).await.1["total"], 0);
+    assert_eq!(call(&f.app, "GET", &format!("/api/search?q={}", "a".repeat(201)), None).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn activity_counts_overs_per_frequency() {
     let f = fixture();
     assert_eq!(call_json(&f.app, "PUT", "/api/station", Some(two_repeaters())).await.0, StatusCode::OK);
