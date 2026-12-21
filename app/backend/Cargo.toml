@@ -17,6 +17,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fs2 = "0.4"
 sha2 = "0.10"
 getrandom = "0.2"
+whisper-rs = "0.16"
+symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 
 [target.'cfg(windows)'.dependencies]
 rfd = "0.15"

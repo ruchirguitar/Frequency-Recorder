@@ -10,6 +10,7 @@ pub mod remote;
 pub mod spectrum;
 pub mod station;
 pub mod supervisor;
+pub mod transcribe;
 mod system;
 
 use axum::body::Body;
@@ -57,6 +58,7 @@ pub struct AppState {
     /// Shows a desktop notification (title, body); set by the Windows shell.
     pub notifier: Mutex<Option<Notifier>>,
     pub remote: remote::RemoteAccess,
+    pub transcription: transcribe::Shared,
 }
 
 pub type Notifier = Arc<dyn Fn(&str, &str) + Send + Sync>;
@@ -125,6 +127,7 @@ impl AppState {
             station: Mutex::new(station),
             recording_enabled: Mutex::new(prefs.recording_enabled),
             notifier: Mutex::new(None),
+            transcription: Mutex::new(Default::default()),
         })
     }
 
@@ -162,6 +165,7 @@ impl AppState {
         let _ = self.ensure_recordings_dir();
         self.spectrum.ensure_listening(station::SPECTRUM_PORT);
         supervisor::spawn(self.clone());
+        transcribe::spawn(self.clone());
     }
 }
 
@@ -382,7 +386,31 @@ async fn list_recordings(State(app): State<Shared>, Query(q): Query<RecordingsQu
     if let Some(limit) = q.limit {
         recs.truncate(limit);
     }
+    let b = base.clone();
+    let recs = blocking(move || {
+        recs.into_iter()
+            .map(|r| {
+                let t = transcribe::read(&b.join(&r.path));
+                let mut v = serde_json::to_value(r).unwrap();
+                v["transcript"] = serde_json::to_value(t).unwrap();
+                v
+            })
+            .collect::<Vec<_>>()
+    })
+    .await?;
     Ok(Json(json!({"base_dir": base, "recordings": recs})))
+}
+
+async fn get_transcription(State(app): State<Shared>) -> ApiResult {
+    let status = app.transcription.lock().unwrap().clone();
+    let data = app.paths.data_dir.clone();
+    Ok(Json(json!({
+        "status": status,
+        "models": transcribe::installed_models(&data),
+        "models_dir": transcribe::models_dir(&data),
+        "cpu_supported": transcribe::cpu_supported(),
+        "languages": transcribe::LANGUAGES,
+    })))
 }
 
 async fn delete_recording(State(app): State<Shared>, UrlPath(relpath): UrlPath<String>) -> ApiResult {
@@ -391,7 +419,9 @@ async fn delete_recording(State(app): State<Shared>, UrlPath(relpath): UrlPath<S
         return Err(not_found());
     }
     std::fs::remove_file(&full).map_err(internal)?;
-    let _ = std::fs::remove_file(recordings::segment_log_for(&full));
+    for c in recordings::companions(&full) {
+        let _ = std::fs::remove_file(c);
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -501,6 +531,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/status", get(get_status))
         .route("/api/recording", post(post_recording))
         .route("/api/recordings", get(list_recordings))
+        .route("/api/transcription", get(get_transcription))
         .route("/api/retention-preview", get(retention_preview))
         .route("/api/recordings/*relpath", delete(delete_recording))
         .route("/api/reveal", post(reveal))
