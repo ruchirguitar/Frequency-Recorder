@@ -326,7 +326,7 @@ function viewMonitor(main) {
   if (!station.frequencies.length) {
     main.innerHTML = `<div class="page"><div id="banners"></div><div class="panel empty" style="padding:64px 24px">
       <h3>Add your first frequency</h3>
-      <p>Pick any frequency within about 2 MHz of the others, for example your local repeater's output.<br>Recording starts as soon as you add it.</p>
+      <p>Pick any frequency within about 2 MHz of the others, for example the frequency your club's net uses.<br>Recording starts as soon as you add it.</p>
       <p><a class="btn primary big" href="#/frequency/new">Add frequency</a></p></div></div>`;
     return;
   }
@@ -1165,17 +1165,17 @@ function viewFrequency(main) {
       <div class="form-grid">
         <div class="field"><label for="f-mhz">Frequency (MHz)</label>
           <input type="text" id="f-mhz" inputmode="decimal" class="mono" style="height:56px;font-size:26px;color:var(--amber-hi)" value="${d.mhz ? fmtMhz(d.mhz) : ""}" placeholder="145.400" autocomplete="off">
-          <span class="hint" id="f-mhz-hint">A repeater's output frequency, as on your radio.</span></div>
-        <div class="field"><label for="f-name">Name</label><input type="text" id="f-name" maxlength="40" value="${esc(d.name)}" placeholder="Repeater A" style="height:56px;font-size:16px"><span class="hint">Shown on the dashboard. Optional.</span></div>
+          <span class="hint" id="f-mhz-hint">The frequency as shown on your radio.</span></div>
+        <div class="field"><label for="f-name">Name</label><input type="text" id="f-name" maxlength="40" value="${esc(d.name)}" placeholder="Club net" style="height:56px;font-size:16px"><span class="hint">Shown on the dashboard. Optional.</span></div>
         <div class="field"><span class="label" id="mode-label">Mode</span>
           <div class="seg" role="group" aria-labelledby="mode-label"><button type="button" data-act="mode" data-mode="nfm" aria-pressed="${d.modulation !== "am"}">FM</button><button type="button" data-act="mode" data-mode="am" aria-pressed="${d.modulation === "am"}">AM</button></div>
-          <span class="hint">FM for ham repeaters and simplex. AM for aviation.</span></div>
+          <span class="hint">FM for ham voice channels. AM for channels that use AM.</span></div>
         <div class="field"><label for="f-sq">Squelch · <b id="f-sq-text">${d.squelch}</b></label>
           <input type="range" id="f-sq" min="0" max="9" step="1" value="${d.squelch}">
-          <span class="hint">Like the SQL knob on a handheld: higher needs a stronger signal to start recording. 5 suits most repeaters. 0 is always open and records constantly.</span></div>
+          <span class="hint">Like the SQL knob on a handheld: higher needs a stronger signal to start recording. 5 suits most frequencies. 0 is always open and records constantly.</span></div>
         <div class="field"><label for="f-ctcss">Only record with this CTCSS tone</label>
           <select id="f-ctcss"><option value="">Any signal</option>${tones}</select>
-          <span class="hint">Ignores other stations on the same frequency. Use your repeater's tone.</span></div>
+          <span class="hint">Ignores other stations on the same frequency. Use the tone the stations on this frequency send.</span></div>
         <div class="field"><span class="label">Save recordings</span>
           <div style="display:flex;align-items:center;gap:12px;height:40px"><button class="switch" type="button" role="switch" id="f-record" aria-checked="${d.record}" aria-label="Save recordings"></button><span class="hint">Off: listen live only.</span></div></div>
         <div class="field"><span class="label">Notify me when it becomes active</span>

@@ -1,7 +1,7 @@
 # Frequency Recorder
 
 A Windows app that turns an RTL-SDR dongle into a recorder for radio
-frequencies: ham repeaters, simplex channels and scheduled nets. It records
+frequencies: ham voice channels, simplex and scheduled nets. It records
 every transmission on the frequencies you choose, shows a live waterfall of
 the band, lets you listen live, and keeps the recordings sorted by frequency,
 day and net. It's built on the
@@ -9,13 +9,13 @@ day and net. It's built on the
 engine, and you never need to edit config files or use Linux.
 
 **Status: early, but usable.** It's tested on an RTL-SDR Blog V4 with two
-repeaters. Some parts haven't been tried by hand yet (see
+frequencies. Some parts haven't been tried by hand yet (see
 [Known gaps](#known-gaps)).
 
 ## What it does
 
-- **Frequencies as tiles.** Add a frequency (for example your repeater's
-  output) and it's watched from then on. All frequencies have to fit in one
+- **Frequencies as tiles.** Add a frequency (for example the one your
+  club's net uses) and it's watched from then on. All frequencies have to fit in one
   dongle's window of about 2 MHz; the app tunes the dongle for you and warns
   you when a frequency is near the edge or too far out.
 - **Auto-record or Listen only.** In *Auto-record* every transmission that
@@ -78,7 +78,7 @@ other copy of the app first.
 
 ## Using it
 
-- **Squelch:** 5 suits most repeaters. Raise it if noise gets recorded; lower
+- **Squelch:** 5 suits most frequencies. Raise it if noise gets recorded; lower
   it if weak stations are missed. Squelch 0 is always open, so the frequency
   records constantly.
 - **Gain:** 25–35 dB suits most antennas. The waterfall shows a hint if

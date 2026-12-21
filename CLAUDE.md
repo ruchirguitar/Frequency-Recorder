@@ -10,7 +10,7 @@ Guidance for Claude Code (and humans) working in this repo.
 
 ## What this is
 
-A Windows desktop app for RTLSDR-Airband aimed at recording ham repeater nets.
+A Windows desktop app for RTLSDR-Airband aimed at recording ham nets.
 
 - `engine/`: git submodule of `ruchirguitar/RTLSDR-Airband`, tracking branch
   `claude/determined-lamport-0pugtu` for now. Engine changes go **in that repo**
@@ -69,7 +69,7 @@ hash, generated `engine.conf`).
 
 ## Engine build
 
-See BUILD-WINDOWS.md. Must be built with `-DNFM=TRUE` (FM repeaters) and
+See BUILD-WINDOWS.md. Must be built with `-DNFM=TRUE` (FM voice) and
 `-DPULSEAUDIO=OFF`. The engine sends live audio as 32-bit float mono UDP at
 16 kHz (NFM builds).
 
@@ -80,7 +80,10 @@ window title, Start menu, default `Documents\Frequency Recordings` folder,
 `%APPDATA%\org.frequencyrecorder.app`). Don't use "airband" in user-facing names:
 recording aviation traffic is illegal in some countries and the app is meant for
 ham nets and similar. Crediting the engine as RTLSDR-Airband is fine (and needed
-for the GPL).
+for the GPL). Don't use "repeater" in anything a user sees either (screens, hints,
+README, release notes): recording repeater traffic may be illegal in some
+regions. Say "frequency" or "net". Aviation stays out of hints for the same
+reason. Test fixtures don't matter.
 
 ## Status
 
