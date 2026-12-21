@@ -64,6 +64,9 @@ pub struct Frequency {
     pub squelch: u8,
     pub record: bool,
     pub ctcss_hz: Option<f64>,
+    /// A CTCSS tone filtered out of the audio (engine `notch`), so recordings
+    /// don't carry its hum. Independent of `ctcss_hz`.
+    pub notch_hz: Option<f64>,
     /// A Windows notification when it becomes active after a quiet spell.
     pub notify: bool,
     /// Turn its recordings into text (transcribe.rs). Nets have their own switch in Settings.
@@ -72,7 +75,7 @@ pub struct Frequency {
 
 impl Default for Frequency {
     fn default() -> Self {
-        Frequency { id: String::new(), mhz: 0.0, name: String::new(), modulation: Modulation::Nfm, squelch: 5, record: true, ctcss_hz: None, notify: false, transcribe: false }
+        Frequency { id: String::new(), mhz: 0.0, name: String::new(), modulation: Modulation::Nfm, squelch: 5, record: true, ctcss_hz: None, notch_hz: None, notify: false, transcribe: false }
     }
 }
 
@@ -295,6 +298,11 @@ impl Station {
                     errors.push(format!("{label}: {tone} Hz is not a standard CTCSS tone."));
                 }
             }
+            if let Some(tone) = f.notch_hz {
+                if !CTCSS_TONES.iter().any(|t| (t - tone).abs() < 0.05) {
+                    errors.push(format!("{label}: the tone to remove, {tone} Hz, is not a standard CTCSS tone."));
+                }
+            }
             if self.frequencies[..i].iter().any(|o| (o.mhz - f.mhz).abs() < 0.0005) {
                 errors.push(format!("{} MHz is in the list twice.", fmt_mhz(f.mhz)));
             }
@@ -413,6 +421,9 @@ pub fn engine_config(station: &Station, recordings_dir: &Path, active_nets: &[&N
         if let Some(tone) = f.ctcss_hz {
             c.push_str(&format!("        ctcss = {};\n", fl(tone)));
         }
+        if let Some(tone) = f.notch_hz {
+            c.push_str(&format!("        notch = {};\n", fl(tone)));
+        }
         c.push_str("        outputs:\n        (\n");
         if f.record && record {
             let net = active_nets.iter().find(|n| (n.mhz - f.mhz).abs() < 0.0005);
@@ -497,10 +508,12 @@ mod tests {
         let mut s = Station { frequencies: vec![freq(145.4, "A"), freq(145.4, "B"), freq(150.0, "C")], ..Default::default() };
         s.frequencies[0].squelch = 10;
         s.frequencies[1].ctcss_hz = Some(88.0);
+        s.frequencies[2].notch_hz = Some(1000.0);
         s.nets.push(Net { name: "Morning".into(), mhz: 146.0, start: "07:00".into(), end: "07:00".into(), days: vec![], ..Default::default() });
         let e = s.validate().join("\n");
         assert!(e.contains("squelch must be between 0 and 9"), "{e}");
         assert!(e.contains("88 Hz is not a standard CTCSS tone"), "{e}");
+        assert!(e.contains("the tone to remove, 1000 Hz, is not a standard CTCSS tone"), "{e}");
         assert!(e.contains("145.400 MHz is in the list twice"), "{e}");
         assert!(e.contains("150.000 MHz is too far"), "{e}");
         assert!(e.contains("Morning: pick one of your frequencies"), "{e}");
@@ -536,6 +549,7 @@ mod tests {
     fn engine_config_for_clips_and_nets() {
         let mut s = Station { frequencies: vec![freq(145.4, "Repeater \"A\""), freq(145.2, "")], ..Default::default() };
         s.frequencies[1].ctcss_hz = Some(88.5);
+        s.frequencies[1].notch_hz = Some(88.5);
         s.frequencies[1].record = false;
         s.frequencies[1].modulation = Modulation::Am;
         let net = Net { name: "Morning net".into(), mhz: 145.4, ..Default::default() };
@@ -561,6 +575,8 @@ mod tests {
         let ch1 = &dev["channels"][1];
         assert_eq!(ch1["modulation"]["value"], "am");
         assert_eq!(ch1["ctcss"]["value"], 88.5);
+        assert_eq!((ch1["notch"]["value"].as_f64(), ch1["notch"]["type"].as_str()), (Some(88.5), Some("float")), "the engine only takes a float");
+        assert!(ch0.get("notch").is_none());
         assert_eq!(ch1["outputs"].as_array().unwrap().len(), 1, "not recorded: live audio only");
         assert_eq!(ch1["outputs"][0]["dest_port"]["value"], 17301);
         assert!(clips.contains("localtime = true;"));
