@@ -1395,6 +1395,7 @@ function viewSettings(main) {
     <section class="panel" aria-label="Transcription"><div class="panel-head"><h2>Transcription</h2><span class="muted">Turns speech into text, on this PC, with Whisper</span></div><div class="panel-body" style="padding-top:4px">
       ${switchRow("transcription", "Transcribe recordings", "Runs in the background after each recording finishes. Uses about half the processor while it works.", s.transcription)}
       ${switchRow("transcribe_nets", "Transcribe nets", "Every net recording. Other frequencies have their own switch in their settings.", s.transcribe_nets)}
+      ${switchRow("transcribe_denoise", "Clean up hiss first", "Try it if weak stations come out badly. In testing it made little difference, and it sometimes changes a word. Recordings themselves are never changed.", s.transcribe_denoise)}
       <div class="form-grid">
         <div class="field"><label for="s-tx-lang">Language</label>
           <select id="s-tx-lang" data-setting="transcribe_language">${opt(["auto", "en", "gu", "hi"], s.transcribe_language || "auto", (v) => TX_LANGS[v])}</select>
