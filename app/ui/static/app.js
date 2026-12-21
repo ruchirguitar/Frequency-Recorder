@@ -832,7 +832,7 @@ function tileHtml(f) {
   return `<article class="tile" data-tile="${esc(f.id)}" style="--fc:${freqColour(f)}">
     <div class="tile-head">
       <span class="dot"></span><span class="swatch" aria-hidden="true"></span><span class="name">${esc(label(f))}</span><span class="tag">${mode}</span>
-      ${f.ctcss_hz ? `<span class="tag">CTCSS ${f.ctcss_hz}</span>` : ""}${f.record ? "" : '<span class="tag">Not recorded</span>'}
+      ${f.ctcss_hz ? `<span class="tag">CTCSS ${f.ctcss_hz}</span>` : ""}${f.notch_hz ? `<span class="tag" title="This tone is filtered out of the audio">No ${f.notch_hz} hum</span>` : ""}${f.record ? "" : '<span class="tag">Not recorded</span>'}
       <span class="tag amber hidden" data-netname></span>
       <span class="grow"></span><span class="state" data-state>IDLE</span>
       <a class="btn ghost icon rw" href="#/frequency/${encodeURIComponent(f.id)}" aria-label="Edit ${esc(label(f))}">${ICON.edit}</a>
@@ -1152,9 +1152,10 @@ function stopEditorTimers() { clearTimeout(planTimer); }
 
 function viewFrequency(main) {
   const existing = route.arg && route.arg !== "new" ? station.frequencies.find((f) => f.id === route.arg) : null;
-  freqDraft = existing ? clone(existing) : { id: "", mhz: Number(route.query.mhz) || null, name: "", modulation: "nfm", squelch: 5, record: true, ctcss_hz: null, notify: false };
+  freqDraft = existing ? clone(existing) : { id: "", mhz: Number(route.query.mhz) || null, name: "", modulation: "nfm", squelch: 5, record: true, ctcss_hz: null, notch_hz: null, notify: false };
   const d = freqDraft;
-  const tones = ctcssTones.map((t) => `<option value="${t}" ${d.ctcss_hz != null && Math.abs(d.ctcss_hz - t) < 0.05 ? "selected" : ""}>${t.toFixed(1)} Hz</option>`).join("");
+  const toneOpts = (sel) => ctcssTones.map((t) => `<option value="${t}" ${sel != null && Math.abs(sel - t) < 0.05 ? "selected" : ""}>${t.toFixed(1)} Hz</option>`).join("");
+  const tones = toneOpts(d.ctcss_hz);
   main.innerHTML = `<div class="page narrow">
     <div class="page-head"><a class="btn icon" href="#/monitor" aria-label="Back to monitor">${ICON.left}</a><h1>${existing ? "Edit frequency" : "Add a frequency"}</h1></div>
     <section class="panel" aria-label="Where it sits in the receiver window"><div class="panel-body">
@@ -1176,6 +1177,9 @@ function viewFrequency(main) {
         <div class="field"><label for="f-ctcss">Only record with this CTCSS tone</label>
           <select id="f-ctcss"><option value="">Any signal</option>${tones}</select>
           <span class="hint">Ignores other stations on the same frequency. Use the tone the stations on this frequency send.</span></div>
+        <div class="field"><label for="f-notch">Remove a CTCSS tone from the audio</label>
+          <select id="f-notch"><option value="">Off</option>${toneOpts(d.notch_hz)}</select>
+          <span class="hint">Filters out the low hum some stations send, in recordings and when listening. Pick the tone they use.</span></div>
         <div class="field"><span class="label">Save recordings</span>
           <div style="display:flex;align-items:center;gap:12px;height:40px"><button class="switch" type="button" role="switch" id="f-record" aria-checked="${d.record}" aria-label="Save recordings"></button><span class="hint">Off: listen live only.</span></div></div>
         <div class="field"><span class="label">Notify me when it becomes active</span>
@@ -1191,6 +1195,8 @@ function viewFrequency(main) {
   </div>`;
   $("#f-mhz").addEventListener("input", () => { schedulePlan(); });
   $("#f-sq").addEventListener("input", (e) => { $("#f-sq-text").textContent = e.target.value; });
+  // a station that needs a tone to open usually sends it all the time: offer to remove it too
+  $("#f-ctcss").addEventListener("change", (e) => { if (e.target.value && !$("#f-notch").value) $("#f-notch").value = e.target.value; });
   schedulePlan(0);
   if (!existing) $("#f-mhz").focus();
 }
@@ -1466,6 +1472,7 @@ const actions = {
     d.name = $("#f-name").value.trim();
     d.squelch = Number($("#f-sq").value);
     d.ctcss_hz = $("#f-ctcss").value ? Number($("#f-ctcss").value) : null;
+    d.notch_hz = $("#f-notch").value ? Number($("#f-notch").value) : null;
     d.record = $("#f-record").getAttribute("aria-checked") === "true";
     d.notify = $("#f-notify").getAttribute("aria-checked") === "true";
     const next = clone(station);
