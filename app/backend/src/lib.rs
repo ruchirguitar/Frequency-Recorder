@@ -307,6 +307,15 @@ async fn get_status(State(app): State<Shared>) -> ApiResult {
         }
     }
     let dir = app.recordings_dir();
+    let free = system::free_space(&dir);
+    let total = system::total_space(&dir);
+    let disk_low = free.is_some_and(|f| system::disk_is_low(f, total));
+    if let Some(f) = free.filter(|_| disk_low) {
+        warnings.push(format!(
+            "Only {} free on the recordings drive. Recording stops when it is full: delete old recordings, or choose a shorter time in Settings → Delete everyday recordings older than.",
+            human_bytes(f)
+        ));
+    }
     let mhz: Vec<f64> = s.frequencies.iter().map(|f| f.mhz).collect();
     Ok(Json(json!({
         "recording_enabled": enabled,
@@ -320,9 +329,32 @@ async fn get_status(State(app): State<Shared>) -> ApiResult {
         "warnings": warnings,
         "recordings_dir": dir,
         "recordings_dir_exists": dir.is_dir(),
-        "disk": {"used_bytes": sup.disk_used, "free_bytes": system::free_space(&dir)},
+        "disk": {"used_bytes": sup.disk_used, "free_bytes": free, "total_bytes": total, "low": disk_low},
         "live_sample_rate": LIVE_SAMPLE_RATE,
     })))
+}
+
+fn human_bytes(b: u64) -> String {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if b as f64 >= GB {
+        format!("{:.1} GB", b as f64 / GB)
+    } else {
+        format!("{} MB", b / (1024 * 1024))
+    }
+}
+
+#[derive(Deserialize)]
+struct RetentionQuery {
+    days: u32,
+}
+
+async fn retention_preview(State(app): State<Shared>, Query(q): Query<RetentionQuery>) -> ApiResult {
+    if q.days > 3650 {
+        return Err(bad_request("days must be 0 to 3650"));
+    }
+    let base = app.recordings_dir();
+    let p = blocking(move || recordings::retention_preview(&base, q.days, std::time::SystemTime::now())).await?;
+    Ok(Json(json!({"days": q.days, "recordings": p.recordings, "bytes": p.bytes})))
 }
 
 #[derive(Deserialize)]
@@ -491,6 +523,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/recording", post(post_recording))
         .route("/api/recordings", get(list_recordings))
         .route("/api/activity", get(get_activity))
+        .route("/api/retention-preview", get(retention_preview))
         .route("/api/recordings/*relpath", delete(delete_recording))
         .route("/api/reveal", post(reveal))
         .route("/api/pick-folder", post(pick_folder))

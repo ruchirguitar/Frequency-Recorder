@@ -140,6 +140,10 @@ reason. Test fixtures don't matter.
 - Per-frequency `notify`: the supervisor calls `AppState.notifier` (set by the
   Tauri shell via tauri-plugin-notification) when a frequency is heard after
   2 min of quiet. Not yet seen working in the installed app.
+- CTCSS notch (2026-12-21): per-frequency `notch_hz` (a standard tone) ->
+  engine `notch` (must be a float; Q 10 default). The engine applies it after
+  squelch, so it affects recordings and live audio. Choosing a CTCSS tone in
+  the editor pre-fills the notch with it if it was off.
 - Recordings shows a day summary (overs, time on air, per frequency, nets).
 - Activity (2026-12-21): `activity.rs` counts overs (segment-log starts;
   a clip without a log counts once) per frequency by local day and hour.
@@ -163,6 +167,11 @@ reason. Test fixtures don't matter.
   downloads, read-only refusals, LAN address answering, switching off closes
   the port. Not yet tried from a real second device or with the Windows
   firewall prompt.
+- Phones (2026-12-21): under 640 px wide the side menu becomes a bottom tab
+  bar and everything goes one column; inputs are 16 px so phones don't zoom.
+  `.app` has `grid-template-columns: minmax(0, 1fr)`; without it the page grows
+  to its widest content (the Settings form) instead of the window. Checked at
+  375 px through the dev server on every screen.
 - Explorer "show in folder" passes `/select,"path"` raw: Rust's own quoting
   made Explorer open Documents for paths with spaces.
 - "Listen only" only stops saving: the engine keeps running without file

@@ -116,27 +116,48 @@ pub fn total_bytes(base: &Path) -> u64 {
     walk_size(base)
 }
 
+/// Clips older than `days` (none when `days` is 0). Net recordings never expire.
+fn expired(base: &Path, days: u32, now: SystemTime) -> Vec<PathBuf> {
+    if days == 0 {
+        return Vec::new();
+    }
+    let Some(cutoff) = now.checked_sub(std::time::Duration::from_secs(days as u64 * 86400)) else { return Vec::new() };
+    let mut files = Vec::new();
+    walk(base, base, &mut files);
+    files
+        .into_iter()
+        .filter(|path| relative(base, path).split('/').next() != Some(NETS_DIR))
+        .filter(|path| std::fs::metadata(path).and_then(|m| m.modified()).map(|t| t < cutoff).unwrap_or(false))
+        .collect()
+}
+
 /// Deletes clips (and their segment logs) older than `days`. Net recordings
 /// are kept. Returns how many recordings were deleted.
 pub fn apply_retention(base: &Path, days: u32, now: SystemTime) -> usize {
-    if days == 0 {
-        return 0;
-    }
-    let Some(cutoff) = now.checked_sub(std::time::Duration::from_secs(days as u64 * 86400)) else { return 0 };
-    let mut files = Vec::new();
-    walk(base, base, &mut files);
     let mut deleted = 0;
-    for path in files {
-        if relative(base, &path).split('/').next() == Some(NETS_DIR) {
-            continue;
-        }
-        let old = std::fs::metadata(&path).and_then(|m| m.modified()).map(|t| t < cutoff).unwrap_or(false);
-        if old && std::fs::remove_file(&path).is_ok() {
+    for path in expired(base, days, now) {
+        if std::fs::remove_file(&path).is_ok() {
             let _ = std::fs::remove_file(segment_log_for(&path));
             deleted += 1;
         }
     }
     deleted
+}
+
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct RetentionPreview {
+    pub recordings: usize,
+    /// Including their segment logs.
+    pub bytes: u64,
+}
+
+/// What `apply_retention` would delete with this setting, so the user can see
+/// it before saving.
+pub fn retention_preview(base: &Path, days: u32, now: SystemTime) -> RetentionPreview {
+    let paths = expired(base, days, now);
+    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let bytes = paths.iter().map(|p| size(p) + size(&segment_log_for(p))).sum();
+    RetentionPreview { recordings: paths.len(), bytes }
 }
 
 #[cfg(test)]
@@ -204,5 +225,21 @@ mod tests {
         assert!(!clip.exists() && !tsv.exists());
         assert!(net.exists());
         assert!(total_bytes(base) >= 1);
+    }
+
+    #[test]
+    fn retention_preview_counts_what_would_go_without_deleting() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        write(&base.join("145.400/a.mp3"), "12345");
+        write(&base.join("145.400/a.segments.tsv"), "123");
+        write(&base.join("145.400/b.mp3"), "1234567");
+        write(&base.join("Nets/Morning net/c.mp3"), "1234567890");
+
+        let later = SystemTime::now() + Duration::from_secs(91 * 86400);
+        assert_eq!(retention_preview(base, 90, later), RetentionPreview { recordings: 2, bytes: 15 }, "segment logs count, nets don't");
+        assert_eq!(retention_preview(base, 90, SystemTime::now()), RetentionPreview { recordings: 0, bytes: 0 });
+        assert_eq!(retention_preview(base, 0, later), RetentionPreview { recordings: 0, bytes: 0 }, "0 days keeps everything");
+        assert!(base.join("145.400/a.mp3").exists(), "a preview deletes nothing");
     }
 }
