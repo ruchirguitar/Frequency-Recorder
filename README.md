@@ -46,6 +46,10 @@ frequencies. Some parts haven't been tried by hand yet (see
   and time on air), filters by frequency, a player with marks between overs,
   "Show in folder" and delete. Old everyday recordings can be deleted
   automatically; net recordings never are.
+- **Transcription.** Turns nets, and any frequency you choose, into text on
+  this PC with Whisper (nothing is sent anywhere). English, Gujarati and
+  Hindi, or Auto to detect each over's language. The text appears under
+  each recording; click a time to hear that over.
 - **Other devices on your network.** Phones, tablets and other PCs on the
   same Wi-Fi can open the app with a password, optionally as *watch and
   listen only*.

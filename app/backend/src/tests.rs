@@ -299,3 +299,43 @@ async fn status_reports_disk_space_and_whether_it_is_low() {
     assert!(v["disk"]["low"].is_boolean());
     assert!(v["disk"]["total_bytes"].is_number());
 }
+
+#[tokio::test]
+async fn transcripts_are_listed_and_deleted_with_their_recording() {
+    let f = fixture();
+    let clip = f.dir.path().join("rec/145.400/2026/12/21/145.400_20261221_070201.mp3");
+    std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+    std::fs::write(&clip, b"ID3").unwrap();
+    let t = clip.with_file_name("145.400_20261221_070201.transcript.json");
+    std::fs::write(&t, r#"{"model":"ggml-tiny.bin","language":"en","overs":[{"offset_sec":0.0,"duration_sec":2.0,"text":"VU22PR testing"}]}"#).unwrap();
+
+    let (_, v) = call_json(&f.app, "GET", "/api/recordings", None).await;
+    assert_eq!(v["recordings"][0]["transcript"]["overs"][0]["text"], "VU22PR testing");
+
+    let path = "145.400/2026/12/21/145.400_20261221_070201.mp3";
+    assert_eq!(call(&f.app, "DELETE", &format!("/api/recordings/{path}"), None).await.0, StatusCode::OK);
+    assert!(!t.exists());
+}
+
+#[tokio::test]
+async fn transcription_settings_and_status() {
+    let f = fixture();
+    let (s, v) = call_json(&f.app, "GET", "/api/transcription", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["models"], json!([]));
+    assert_eq!(v["languages"], json!(["auto", "en", "gu", "hi"]));
+    assert!(v["cpu_supported"].is_boolean());
+
+    let (_, st) = call_json(&f.app, "GET", "/api/station", None).await;
+    let mut station = st["station"].clone();
+    assert_eq!((station["settings"]["transcription"].as_bool(), station["settings"]["transcribe_nets"].as_bool()), (Some(false), Some(true)));
+    station["settings"]["transcribe_language"] = json!("fr");
+    station["settings"]["transcribe_model"] = json!("..\\secret.bin");
+    let (s, v) = call_json(&f.app, "PUT", "/api/station", Some(station.clone())).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let msg = v.to_string();
+    assert!(msg.contains("not one the app offers") && msg.contains("models folder"), "{msg}");
+    station["settings"]["transcribe_language"] = json!("gu");
+    station["settings"]["transcribe_model"] = json!("ggml-small.bin");
+    assert_eq!(call_json(&f.app, "PUT", "/api/station", Some(station)).await.0, StatusCode::OK);
+}

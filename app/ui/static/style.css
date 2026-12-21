@@ -268,6 +268,12 @@ input.invalid { border-color: var(--red); }
 .net-card .overs { flex: none; height: 30px; }
 .net-card .overs i { background: var(--amber-dim); }
 .net-card .overs b { position: absolute; top: 2px; bottom: 2px; width: 2px; background: var(--cyan); }
+.tx { display: flex; flex-direction: column; gap: 4px; padding: 8px 16px 12px 70px; border-bottom: 1px solid var(--line-soft); font-size: 14px; line-height: 1.45; }
+.net-card .tx { padding: 0; border: 0; }
+.tx p { margin: 0; display: flex; gap: 10px; align-items: baseline; }
+.tx p button { flex: 0 0 auto; border: 0; padding: 0; background: none; color: var(--cyan-hi); font-size: 12px; cursor: pointer; }
+.tx p button:hover { text-decoration: underline; }
+.tx p span { min-width: 0; overflow-wrap: anywhere; }
 .empty { padding: 40px 16px; text-align: center; color: var(--muted); }
 .empty h3 { margin: 0 0 6px; color: var(--text); font-family: var(--display); font-weight: 600; }
 

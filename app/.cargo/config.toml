@@ -1,0 +1,12 @@
+# whisper.cpp (whisper-rs-sys) is built with CMake and by default optimises for
+# the CPU it is built on. The installer is built on GitHub's servers, so that
+# would crash on older PCs. Build for AVX2 instead (Intel Haswell 2013+, AMD
+# Zen, N100-class mini PCs); transcribe::cpu_supported() refuses to load a
+# model on processors without it rather than crash.
+[env]
+GGML_NATIVE = "OFF"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_AVX512 = "OFF"

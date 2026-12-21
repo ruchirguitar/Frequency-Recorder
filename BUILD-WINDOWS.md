@@ -45,7 +45,12 @@ Devices**, select **"Bulk-In, Interface (Interface 0)"**, pick **WinUSB**, and c
 
 ## 4. The desktop app
 
-Install [Rust](https://rustup.rs/) (default options) and [Node.js](https://nodejs.org/) LTS.
+Install [Rust](https://rustup.rs/) (default options), [Node.js](https://nodejs.org/) LTS,
+[CMake](https://cmake.org/download/) and [LLVM](https://github.com/llvm/llvm-project/releases)
+(for libclang). The backend compiles whisper.cpp for transcription; without
+LLVM it falls back to whisper-rs's bundled bindings and warns.
+`app/.cargo/config.toml` builds whisper.cpp for AVX2 rather than the build
+PC's own processor, so installers run on any PC from about 2015 on.
 Then, in the UCRT64 window, copy the engine and its DLLs into the app:
 
 ```bash
@@ -76,6 +81,8 @@ Installers land in `app\target\release\bundle\nsis\` (`.exe`) and `...\bundle\ms
 | Auto-record / Listen only switch | `%APPDATA%\org.frequencyrecorder.app\state.json` |
 | Network-access password (salted hash only) | `%APPDATA%\org.frequencyrecorder.app\remote.json` |
 | Engine config the app writes (don't edit) | `%APPDATA%\org.frequencyrecorder.app\engine.conf` |
+| Transcription models (Whisper `ggml-*.bin`) | `%APPDATA%\org.frequencyrecorder.app\models\` |
+| Transcripts | Next to each recording, `<name>.transcript.json` |
 | Recordings (default, changeable in Settings) | `Documents\Frequency Recordings\<freq>\` and `...\Nets\<net name>\` |
 
 "Start with Windows" adds `Frequency Recorder --hidden` under

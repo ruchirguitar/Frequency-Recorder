@@ -925,6 +925,48 @@ function recRowHtml(rec, opts = {}) {
   </div>`;
 }
 
+// ---------- transcription ----------
+
+const TX_LANGS = { auto: "Auto-detect", en: "English", gu: "ગુજરાતી (Gujarati)", hi: "हिन्दी (Hindi)" };
+let txTimer = null;
+
+async function loadTranscription() {
+  clearTimeout(txTimer);
+  if (route.name !== "settings" || !$("#tx-status")) return;
+  let info;
+  try { info = await api("/api/transcription"); } catch (e) { $("#tx-status").textContent = e.message; return; }
+  const sel = $("#s-tx-model");
+  if (sel && document.activeElement !== sel) {
+    const cur = station.settings.transcribe_model;
+    const names = [...new Set([...info.models, ...(cur ? [cur] : [])])];
+    sel.innerHTML = `<option value="">None</option>` + names.map((n) => `<option value="${esc(n)}" ${n === cur ? "selected" : ""}>${esc(n)}${info.models.includes(n) ? "" : " (missing)"}</option>`).join("");
+    $("#tx-models-hint").innerHTML = info.models.length
+      ? `Models are kept in <span class="mono">${esc(info.models_dir)}</span>`
+      : `No model yet. Put a Whisper model file (ggml-….bin) in <span class="mono">${esc(info.models_dir)}</span>`;
+  }
+  const st = info.status;
+  const text = !info.cpu_supported ? "This PC's processor is too old for transcription: it needs AVX2 (most PCs from 2015 on have it)."
+    : {
+      off: "Off.",
+      unsupported: "This PC's processor is too old for transcription.",
+      no_model: "Choose a model to start.",
+      loading: "Loading the model…",
+      idle: `Up to date${st.done_today ? ` · ${st.done_today} transcribed today` : ""}.`,
+      working: `Transcribing ${st.current || ""}${st.waiting ? ` · ${st.waiting} waiting` : ""}`,
+    }[st.state] || st.state;
+  $("#tx-status").textContent = text + (st.last_error ? ` Last problem: ${st.last_error}` : "");
+  txTimer = setTimeout(loadTranscription, 3000);
+}
+
+function transcriptHtml(rec) {
+  const t = rec.transcript;
+  if (!t) return "";
+  const lines = t.overs.filter((o) => o.text);
+  if (!lines.length) return t.error ? `<div class="tx muted">Couldn't transcribe: ${esc(t.error)}</div>` : "";
+  return `<div class="tx" lang="${t.language === "auto" ? "" : esc(t.language)}">${lines.map((o) =>
+    `<p><button type="button" class="mono" data-act="play-at" data-path="${esc(rec.path)}" data-offset="${o.offset_sec}" aria-label="Play from ${dur(o.offset_sec)}">${dur(o.offset_sec)}</button><span>${esc(o.text)}</span></p>`).join("")}</div>`;
+}
+
 // ---------- recordings ----------
 
 let recDay = startOfDay(new Date());
@@ -1000,9 +1042,10 @@ function drawDay() {
         <button class="btn ghost icon rw" type="button" data-act="delete-rec" data-path="${esc(r.path)}" aria-label="Delete">${ICON.trash}</button>
       </div>
       <div class="overs">${oversBar(r)}${r.overs.slice(1).map((o) => `<b style="left:${(o.offset_sec / (r.duration_sec || 1)) * 100}%"></b>`).join("")}</div>
+      ${transcriptHtml(r)}
     </article>`).join("");
   $("#rec-clips").innerHTML = clips.length
-    ? clips.map((r) => recRowHtml(r, { actions: true })).join("")
+    ? clips.map((r) => recRowHtml(r, { actions: true }) + transcriptHtml(r)).join("")
     : `<div class="empty">${recList.length ? "Nothing here with this filter." : "Nothing was recorded on this day."}</div>`;
   if (!nets.length && filter === "nets") $("#rec-clips").innerHTML = `<div class="empty">No net was recorded on this day.</div>`;
   syncPlayButtons();
@@ -1149,11 +1192,11 @@ function viewNetEditor(main) {
 let freqDraft = null;
 let planTimer = null;
 
-function stopEditorTimers() { clearTimeout(planTimer); }
+function stopEditorTimers() { clearTimeout(planTimer); clearTimeout(txTimer); }
 
 function viewFrequency(main) {
   const existing = route.arg && route.arg !== "new" ? station.frequencies.find((f) => f.id === route.arg) : null;
-  freqDraft = existing ? clone(existing) : { id: "", mhz: Number(route.query.mhz) || null, name: "", modulation: "nfm", squelch: 5, record: true, ctcss_hz: null, notify: false };
+  freqDraft = existing ? clone(existing) : { id: "", mhz: Number(route.query.mhz) || null, name: "", modulation: "nfm", squelch: 5, record: true, ctcss_hz: null, notify: false, transcribe: false };
   const d = freqDraft;
   const tones = ctcssTones.map((t) => `<option value="${t}" ${d.ctcss_hz != null && Math.abs(d.ctcss_hz - t) < 0.05 ? "selected" : ""}>${t.toFixed(1)} Hz</option>`).join("");
   main.innerHTML = `<div class="page narrow">
@@ -1181,6 +1224,8 @@ function viewFrequency(main) {
           <div style="display:flex;align-items:center;gap:12px;height:40px"><button class="switch" type="button" role="switch" id="f-record" aria-checked="${d.record}" aria-label="Save recordings"></button><span class="hint">Off: listen live only.</span></div></div>
         <div class="field"><span class="label">Notify me when it becomes active</span>
           <div style="display:flex;align-items:center;gap:12px;height:40px"><button class="switch" type="button" role="switch" id="f-notify" aria-checked="${!!d.notify}" aria-label="Notify me when it becomes active"></button><span class="hint">A Windows notification after 2 minutes of quiet, even with the window closed.</span></div></div>
+        <div class="field"><span class="label">Turn recordings into text</span>
+          <div style="display:flex;align-items:center;gap:12px;height:40px"><button class="switch" type="button" role="switch" id="f-transcribe" aria-checked="${!!d.transcribe}" aria-label="Turn recordings into text"></button><span class="hint">Needs transcription on in <a href="#/settings">Settings</a>.</span></div></div>
       </div>
       <div class="actions">
         <button class="btn primary big" type="button" data-act="save-freq">${existing ? "Save" : "Add frequency"}</button>
@@ -1293,6 +1338,20 @@ function viewSettings(main) {
       <div class="hint">Beeps between overs and loudness evening are set on the <a href="#/nets">Nets</a> page.</div>
     </div></section>
 
+    <section class="panel" aria-label="Transcription"><div class="panel-head"><h2>Transcription</h2><span class="muted">Turns speech into text, on this PC, with Whisper</span></div><div class="panel-body" style="padding-top:4px">
+      ${switchRow("transcription", "Transcribe recordings", "Runs in the background after each recording finishes. Uses about half the processor while it works.", s.transcription)}
+      ${switchRow("transcribe_nets", "Transcribe nets", "Every net recording. Other frequencies have their own switch in their settings.", s.transcribe_nets)}
+      <div class="form-grid">
+        <div class="field"><label for="s-tx-lang">Language</label>
+          <select id="s-tx-lang" data-setting="transcribe_language">${opt(["auto", "en", "gu", "hi"], s.transcribe_language || "auto", (v) => TX_LANGS[v])}</select>
+          <span class="hint">Auto works out the language of each over, for nets that switch between them.</span></div>
+        <div class="field"><label for="s-tx-model">Model</label>
+          <select id="s-tx-model" data-setting="transcribe_model"><option value="">None</option></select>
+          <span class="hint" id="tx-models-hint"></span></div>
+      </div>
+      <div class="hint" id="tx-status" aria-live="polite"></div>
+    </div></section>
+
     <section class="panel" aria-label="Receiver"><div class="panel-head"><h2>Receiver</h2><span class="muted">${status && status.plan ? `Tuned to ${fmtMhz(status.plan.centre_mhz)} MHz automatically` : ""}</span></div><div class="panel-body">
       <div class="form-grid">
         <div class="field"><label for="r-gain">Gain · <b id="r-gain-text">${r.gain_db}</b> dB</label><input type="range" id="r-gain" min="0" max="49.6" step="0.1" value="${r.gain_db}">
@@ -1318,6 +1377,7 @@ function viewSettings(main) {
   $("#r-gain").addEventListener("input", (e) => { $("#r-gain-text").textContent = e.target.value; });
   $("#s-theme").addEventListener("change", (e) => setTheme(e.target.value));
   if (!client.remote) refreshRemote();
+  loadTranscription();
   $("#s-join").addEventListener("input", (e) => { $("#s-join-text").textContent = `${e.target.value} s`; });
   $("#engine-details").addEventListener("toggle", async (e) => {
     if (!e.target.open) return;
@@ -1469,6 +1529,7 @@ const actions = {
     d.ctcss_hz = $("#f-ctcss").value ? Number($("#f-ctcss").value) : null;
     d.record = $("#f-record").getAttribute("aria-checked") === "true";
     d.notify = $("#f-notify").getAttribute("aria-checked") === "true";
+    d.transcribe = $("#f-transcribe").getAttribute("aria-checked") === "true";
     const next = clone(station);
     const i = next.frequencies.findIndex((f) => d.id && f.id === d.id);
     if (i >= 0) {

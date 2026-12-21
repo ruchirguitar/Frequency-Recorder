@@ -66,11 +66,13 @@ pub struct Frequency {
     pub ctcss_hz: Option<f64>,
     /// A Windows notification when it becomes active after a quiet spell.
     pub notify: bool,
+    /// Turn its recordings into text (transcribe.rs). Nets have their own switch in Settings.
+    pub transcribe: bool,
 }
 
 impl Default for Frequency {
     fn default() -> Self {
-        Frequency { id: String::new(), mhz: 0.0, name: String::new(), modulation: Modulation::Nfm, squelch: 5, record: true, ctcss_hz: None, notify: false }
+        Frequency { id: String::new(), mhz: 0.0, name: String::new(), modulation: Modulation::Nfm, squelch: 5, record: true, ctcss_hz: None, notify: false, transcribe: false }
     }
 }
 
@@ -132,6 +134,13 @@ pub struct Settings {
     pub remote_access: bool,
     /// Other devices can watch and listen but not change anything.
     pub remote_read_only: bool,
+    /// Speech to text for nets and the frequencies that ask for it.
+    pub transcription: bool,
+    pub transcribe_nets: bool,
+    /// A file name in the app's models folder.
+    pub transcribe_model: String,
+    /// "auto", "en", "gu" or "hi".
+    pub transcribe_language: String,
 }
 
 impl Default for Settings {
@@ -146,6 +155,10 @@ impl Default for Settings {
             theme: "system".into(),
             remote_access: false,
             remote_read_only: false,
+            transcription: false,
+            transcribe_nets: true,
+            transcribe_model: String::new(),
+            transcribe_language: "auto".into(),
         }
     }
 }
@@ -246,6 +259,13 @@ impl Net {
 impl Station {
     pub fn validate(&self) -> Vec<String> {
         let mut errors = Vec::new();
+        let st = &self.settings;
+        if !crate::transcribe::LANGUAGES.contains(&st.transcribe_language.as_str()) {
+            errors.push(format!("Transcription language \"{}\" is not one the app offers.", st.transcribe_language));
+        }
+        if st.transcribe_model.contains(['/', '\\', ':']) || st.transcribe_model.starts_with('.') {
+            errors.push("The transcription model must be a file in the app's models folder.".into());
+        }
         let r = &self.receiver;
         if !(0.0..=50.0).contains(&r.gain_db) {
             errors.push("Gain must be between 0 and 50 dB.".into());
