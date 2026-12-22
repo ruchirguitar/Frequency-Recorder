@@ -531,7 +531,7 @@ fn worker(app: Arc<crate::AppState>) {
             }
         }
         let dir = app.recordings_dir();
-        let recs = crate::recordings::scan(&dir);
+        let recs = app.index.scan(&dir);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         let todo = pending(&recs, &station, &dir, now);
         let Some(rec) = todo.first() else {

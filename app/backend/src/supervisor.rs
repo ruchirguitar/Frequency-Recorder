@@ -288,8 +288,10 @@ pub fn tick(app: &AppState, now_local: NaiveDateTime) {
 pub fn spawn(app: std::sync::Arc<AppState>) {
     tokio::spawn(async move {
         // The newest recording tells when something was last heard, across restarts of the app.
+        // Reading them all now also fills the index before the window asks for it.
         let dir = app.recordings_dir();
-        if let Ok(recs) = tokio::task::spawn_blocking(move || crate::recordings::scan(&dir)).await {
+        let a = app.clone();
+        if let Ok(recs) = tokio::task::spawn_blocking(move || a.index.scan(&dir)).await {
             if let Some(r) = recs.first() {
                 app.supervisor.lock().unwrap().last_heard_any = Some(r.start_unix + r.duration_sec.unwrap_or(0.0));
             }

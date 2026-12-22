@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::recordings::{self, Recording};
+use crate::recordings::Recording;
 use crate::transcribe;
 
 /// Most hits returned; `total` still counts them all.
@@ -105,11 +105,6 @@ pub fn search(base: &Path, recs: &[Recording], query: &str) -> Results {
     let total = hits.len();
     hits.truncate(MAX_HITS);
     Results { hits, total, searched }
-}
-
-/// Scans the recordings folder and searches it.
-pub fn search_folder(base: &Path, query: &str) -> Results {
-    search(base, &recordings::scan(base), query)
 }
 
 #[cfg(test)]
