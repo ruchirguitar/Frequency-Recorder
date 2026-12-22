@@ -234,7 +234,10 @@ pub fn fmt_mhz(mhz: f64) -> String {
 
 /// A file or folder name made from user text.
 pub fn safe_name(name: &str) -> String {
-    let cleaned: String = name.trim().chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') { c } else { '_' }).collect();
+    // Indic nuktas and viramas and the zero-width joiners aren't "alphanumeric", but
+    // Hindi and Gujarati words break without them
+    let joins = |c: char| matches!(c, '\u{093C}' | '\u{094D}' | '\u{0ABC}' | '\u{0ACD}' | '\u{200C}' | '\u{200D}');
+    let cleaned: String = name.trim().chars().map(|c| if c.is_alphanumeric() || joins(c) || matches!(c, ' ' | '-' | '_' | '.') { c } else { '_' }).collect();
     let cleaned = cleaned.trim_matches(|c| c == '.' || c == ' ').to_string();
     if cleaned.is_empty() {
         "Net".into()
@@ -514,6 +517,8 @@ mod tests {
         assert_eq!(safe_name("Morning net"), "Morning net");
         assert_eq!(safe_name(" a/b:c? "), "a_b_c_");
         assert_eq!(safe_name("..."), "Net");
+        assert_eq!(safe_name("મોર્નિંગ નેટ"), "મોર્નિંગ નેટ");
+        assert_eq!(safe_name("हैम रेडियो नेट्स"), "हैम रेडियो नेट्स");
     }
 
     #[test]

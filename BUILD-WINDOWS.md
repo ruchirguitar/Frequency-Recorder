@@ -78,6 +78,7 @@ Installers land in `app\target\release\bundle\nsis\` (`.exe`) and `...\bundle\ms
 | What | Where |
 |---|---|
 | Frequencies, nets and settings | `%APPDATA%\org.frequencyrecorder.app\station.json` |
+| Last good copy of it, and any damaged one set aside | `station.backup.json`, `station.damaged-<time>.json` in the same folder |
 | Auto-record / Listen only switch | `%APPDATA%\org.frequencyrecorder.app\state.json` |
 | Network-access password (salted hash only) | `%APPDATA%\org.frequencyrecorder.app\remote.json` |
 | Engine config the app writes (don't edit) | `%APPDATA%\org.frequencyrecorder.app\engine.conf` |

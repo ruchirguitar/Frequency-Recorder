@@ -32,7 +32,8 @@ A Windows desktop app for RTLSDR-Airband aimed at recording ham nets.
     applies retention hourly. Nets run over their end time while the frequency
     is still busy (up to `net_overrun_max_min`).
   - `recordings.rs`: scans the recordings folder and reads each mp3's
-    `.segments.tsv`; retention deletes old clips but never `Nets/`.
+    `.segments.tsv`; retention deletes old clips but never
+    `Nets/`, nor files whose path and name aren't the engine's (`made_by_app`).
   - `live.rs`: UDP listeners for the engine's live audio (port 17300 + index);
     a packet in the last 0.6 s means the frequency is on air.
   - `spectrum.rs`: receives the engine's spectrum lines (port 17299) for the waterfall.
@@ -268,6 +269,15 @@ reason. Test fixtures don't matter.
   channel, not wideband noise. Discussed 2026-11-17, not built: set the
   engine's per-channel `highpass`/`lowpass` (~300-3000 Hz), trim squelch
   tails, expose NFM de-emphasis (`tau`), optional speech denoiser.
+- Recording safety (2026-12-22): `recover_unfinished` renames `.mp3.tmp` /
+  `.segments.tsv.tmp` left by a crash or power cut, before an engine start, at
+  app start and whenever the engine didn't stop cleanly
+  (`SupervisorState.stopped_cleanly`). `station.backup.json` is the last good
+  setup: `load_station` sets an unreadable `station.json` aside as
+  `station.damaged-<unix>.json`, uses the backup and warns. "Output disabled"
+  in the engine log also shows a warning. Paths in `engine.conf` are UTF-8:
+  the engine needs the UTF-8 manifest (engine branch
+  `fix/windows-utf8-paths`) or non-English folders and net names fail.
 - To debug the app locally without Tauri:
   `cd app && cargo run -p airband-backend --example dev_server [engine exe]`
   (defaults to `src-tauri/engine-bin/rtl_airband.exe`, data in

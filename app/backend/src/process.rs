@@ -136,11 +136,12 @@ impl ProcessManager {
     }
 
     /// Asks the engine to exit (it finishes open recordings), and kills it only
-    /// if it is still running after `timeout`.
-    pub fn stop(&self, timeout: Duration) {
+    /// if it is still running after `timeout`. False when it had to be killed,
+    /// which leaves its open recordings unfinished.
+    pub fn stop(&self, timeout: Duration) -> bool {
         let mut inner = self.inner.lock().unwrap();
         if !is_running(&mut inner) {
-            return;
+            return true;
         }
         // On Windows the engine treats its stdin pipe closing as a stop request.
         inner.stdin = None;
@@ -156,7 +157,7 @@ impl ProcessManager {
             if !is_running(&mut inner) {
                 let code = inner.last_exit_code;
                 inner.log.push_back(format!("[process exited with code {}]", code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())));
-                return;
+                return true;
             }
             if Instant::now() >= deadline {
                 if let Some(child) = inner.child.as_mut() {
@@ -164,16 +165,11 @@ impl ProcessManager {
                     let _ = child.wait();
                 }
                 inner.log.push_back("[process did not exit in time and was killed]".into());
-                return;
+                return false;
             }
             drop(inner);
             std::thread::sleep(Duration::from_millis(100));
         }
-    }
-
-    pub fn restart(&self, binary: &str, config_path: &Path) -> Result<(), String> {
-        self.stop(Duration::from_secs(5));
-        self.start(binary, config_path)
     }
 }
 
@@ -232,7 +228,7 @@ mod tests {
         pm.start_command(Command::new("sh"), "sh", &["-c", "sleep 30", "sh"], &conf).unwrap();
         assert!(pm.status().running);
         assert!(pm.start_command(Command::new("sh"), "sh", &["-c", "true", "sh"], &conf).is_err());
-        pm.stop(Duration::from_secs(5));
+        assert!(pm.stop(Duration::from_secs(5)), "a clean stop");
         assert!(!pm.status().running);
     }
 }

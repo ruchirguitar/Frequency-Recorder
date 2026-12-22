@@ -57,6 +57,8 @@ pub struct AppState {
     pub spectrum: spectrum::SpectrumFeed,
     pub supervisor: Mutex<supervisor::SupervisorState>,
     station: Mutex<Station>,
+    /// Set when station.json couldn't be read at start.
+    setup_warning: Option<String>,
     recording_enabled: Mutex<bool>,
     /// Shows a desktop notification (title, body); set by the Windows shell.
     pub notifier: Mutex<Option<Notifier>>,
@@ -68,6 +70,9 @@ pub struct AppState {
 pub type Notifier = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 type Shared = Arc<AppState>;
+
+/// The last setup that loaded or saved without trouble.
+const STATION_BACKUP: &str = "station.backup.json";
 
 struct ApiError(StatusCode, Value);
 
@@ -100,8 +105,44 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()>
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(value).unwrap())?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(serde_json::to_string_pretty(value).unwrap().as_bytes())?;
+        // on disk before it replaces the old file, so a power cut can't leave it empty
+        f.sync_all()?;
+    }
     std::fs::rename(tmp, path)
+}
+
+/// Loads station.json. One that can't be read is set aside, never overwritten,
+/// and the last good copy is used instead. Also returns what to tell the user.
+fn load_station(data_dir: &Path) -> (Station, Option<String>) {
+    let path = data_dir.join("station.json");
+    let backup = data_dir.join(STATION_BACKUP);
+    let parse = |p: &Path| std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Station>(&t).map_err(|e| e.to_string()));
+    if !path.exists() {
+        return (Station::default(), None);
+    }
+    let error = match parse(&path) {
+        Ok(s) => {
+            let _ = write_json(&backup, &s);
+            return (s, None);
+        }
+        Err(e) => e,
+    };
+    let aside = data_dir.join(format!("station.damaged-{}.json", supervisor::now_unix() as u64));
+    let kept = match std::fs::rename(&path, &aside) {
+        Ok(()) => format!("The damaged file is kept as {}.", aside.display()),
+        Err(_) => format!("The damaged file is {}.", path.display()),
+    };
+    match parse(&backup) {
+        Ok(s) => {
+            let _ = write_json(&path, &s);
+            (s, Some(format!("Your setup file was damaged ({error}), so the last good copy is in use. Check your frequencies and nets. {kept}")))
+        }
+        Err(_) => (Station::default(), Some(format!("Your setup file was damaged ({error}) and there is no good copy, so the app started empty. {kept}"))),
+    }
 }
 
 #[derive(serde::Serialize, Deserialize)]
@@ -118,7 +159,7 @@ impl Default for Prefs {
 
 impl AppState {
     pub fn new(paths: Paths) -> Shared {
-        let station: Station = read_json(&paths.data_dir.join("station.json"));
+        let (station, setup_warning) = load_station(&paths.data_dir);
         let prefs: Prefs = read_json(&paths.data_dir.join("state.json"));
         let remote = remote::RemoteAccess::load(&paths.data_dir);
         Arc::new(AppState {
@@ -129,6 +170,7 @@ impl AppState {
             spectrum: Default::default(),
             supervisor: Mutex::new(Default::default()),
             station: Mutex::new(station),
+            setup_warning,
             recording_enabled: Mutex::new(prefs.recording_enabled),
             notifier: Mutex::new(None),
             transcription: Mutex::new(Default::default()),
@@ -238,6 +280,7 @@ async fn put_station(State(app): State<Shared>, client: Option<axum::Extension<r
         blocking(move || system::set_autostart(&exe, enabled)).await?.map_err(bad_request)?;
     }
     write_json(&app.paths.data_dir.join("station.json"), &new).map_err(internal)?;
+    let _ = write_json(&app.paths.data_dir.join(STATION_BACKUP), &new);
     *app.station.lock().unwrap() = new.clone();
     let _ = app.ensure_recordings_dir();
     remote::reconcile(&app).await;
@@ -306,7 +349,10 @@ async fn get_status(State(app): State<Shared>) -> ApiResult {
         })
         .collect();
 
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = app.setup_warning.iter().cloned().collect();
+    if running && enabled && app.process.logs(0).iter().any(|l| l.contains("Output disabled")) {
+        warnings.push("A frequency has stopped being saved: the recorder couldn't write to the recordings folder. Check the folder in Settings, then switch to Listen only and back to Auto-record.".into());
+    }
     let hours = s.settings.silence_warning_hours;
     if (state == "armed" || state == "listening") && hours > 0 {
         let reference = sup.last_heard_any.unwrap_or(0.0).max(sup.watching_since_unix.unwrap_or(now));
