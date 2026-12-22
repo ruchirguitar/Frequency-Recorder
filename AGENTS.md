@@ -174,6 +174,14 @@ reason. Test fixtures don't matter.
   `installed_models` lists). A finished download becomes the model in use if
   none was chosen. Checked against the real server: cancel at 2.8 MB, resumed
   from 2,822,413 bytes, finished, checksum matched.
+- Transcript search (2026-12-22, `search.rs`): `GET /api/search?q=` scans the
+  `.transcript.json` files (no index: transcripts only cover a week) and
+  returns overs whose text has every query word as a substring, newest
+  first, at most 200 (`total` counts all). Text is folded (lower case,
+  punctuation incl. `।` to spaces) but Indic vowel signs and viramas are
+  kept: SQLite FTS5's unicode61 tokenizer was rejected because it treats
+  them as diacritics. UI: a search box on Recordings -> `#/search?q=`; a hit
+  plays its recording from that over.
 - Transcription languages (2026-12-21): `Frequency.language` and
   `Net.language` ("" follows `settings.transcribe_language`);
   `transcribe::language_for` picks the net's (matched by `safe_name` folder),
