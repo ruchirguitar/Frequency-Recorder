@@ -209,6 +209,11 @@ reason. Test fixtures don't matter.
   `installed_models` lists). A finished download becomes the model in use if
   none was chosen. Checked against the real server: cancel at 2.8 MB, resumed
   from 2,822,413 bytes, finished, checksum matched.
+- Transcription progress (2026-12-22): `Status.progress` moves after each over
+  (Whisper itself gives nothing useful within one), `/api/recordings` marks each
+  recording `transcribing`: `working`, `waiting` or null, and Recordings polls
+  `/api/transcription` every 2 s (`followTranscription`) for the bar and to load
+  the text when it's ready.
 - Transcript search (2026-12-22, `search.rs`): `GET /api/search?q=` scans the
   `.transcript.json` files (no index: transcripts only cover a week) and
   returns overs whose text has every query word as a substring, newest

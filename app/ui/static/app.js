@@ -1482,11 +1482,36 @@ function langOptions(cur) {
 
 function transcriptHtml(rec) {
   const t = rec.transcript;
-  if (!t) return "";
+  if (!t && rec.transcribing === "working") return `<div class="tx job" id="tx-job"><div class="dl-bar busy"><i></i></div><span class="hint">Turning into text…</span></div>`;
+  if (!t) return rec.transcribing ? `<div class="tx hint">Waiting to be turned into text</div>` : "";
   const lines = t.overs.filter((o) => o.text);
-  if (!lines.length) return t.error ? `<div class="tx muted">Couldn't transcribe: ${esc(t.error)}</div>` : "";
+  if (!lines.length) return `<div class="tx muted">${t.error ? `Couldn't transcribe: ${esc(t.error)}` : "No speech recognised."}</div>`;
   return `<div class="tx" lang="${t.language === "auto" ? "" : esc(t.language)}">${lines.map((o) =>
     `<p lang="${esc(o.language || "")}"><button type="button" class="mono" data-act="play-at" data-path="${esc(rec.path)}" data-offset="${o.offset_sec}" aria-label="Play from ${dur(o.offset_sec)}">${dur(o.offset_sec)}</button><span>${esc(o.text)}</span></p>`).join("")}</div>`;
+}
+
+let txSeen = "";
+
+/** On Recordings: moves the progress bar, and fetches the day again when the transcriber gets to another recording. */
+async function followTranscription() {
+  if (route.name !== "recordings" || document.hidden || !station || !station.settings.transcription) return;
+  let st;
+  try { st = (await api("/api/transcription")).status; } catch { return; }
+  if (route.name !== "recordings") return;
+  const seen = [st.state, st.current, st.done_today].join("|");
+  if (seen !== txSeen) {
+    const first = !txSeen;
+    txSeen = seen;
+    if (!first || (st.current && !$("#tx-job"))) await loadDay();
+  }
+  const job = $("#tx-job");
+  if (!job || !st.current) return;
+  // the first over has no steps to show: the bar moves without a figure until it's done
+  const pct = Math.floor((st.progress || 0) * 100), bar = $(".dl-bar", job);
+  bar.classList.toggle("busy", !pct);
+  $("i", bar).style.width = pct ? `${pct}%` : "";
+  const sec = st.started_unix ? Math.max(0, Date.now() / 1000 - st.started_unix) : 0;
+  $(".hint", job).textContent = `Turning into text…${pct ? ` ${pct}%` : ""}${sec >= 5 ? ` · ${dur(sec)}` : ""}`;
 }
 
 // ---------- help ----------
@@ -1538,7 +1563,7 @@ const HELP = [
       <li>In <a href="#/settings">Settings → Transcription</a>, turn it on and download a model. <b>Large v3 Turbo</b> (574 MB) is the one for Gujarati and Hindi; Base (60 MB) is faster but only good for English. If the connection drops, the download carries on where it stopped.</li>
       <li>Nets are transcribed by default. For other frequencies, turn on <i>Turn recordings into text</i> in the frequency's settings.</li>
       <li>The language is set in Settings for everything, and can be changed for one frequency or net in its own settings (<i>Language it's spoken in</i>). Choosing Gujarati or Hindi, rather than Auto, gives the most reliable script.</li>
-      <li>The text appears under each recording. Click a time to hear that over.</li>
+      <li>The text appears under each recording on <a href="#/recordings">Recordings</a>. With Large v3 Turbo, allow about a minute for each over, more on a slower PC. Until then it says <i>Turning into text…</i> or <i>Waiting to be turned into text</i>. Click a time to hear that over.</li>
     </ol>
     <p><b>Search</b> what was said with the box on <a href="#/recordings">Recordings</a>: a callsign, a name or a word, in any of the three languages. Every word must be there; part of a word is enough ("vu2" finds VU22PR). Click a result to hear that over.</p>
     <p>It works through the last 7 days, newest first, in the background, and uses at most half the PC's cores so recording isn't disturbed. Callsigns and names often come out wrong; listen when it matters. If weak stations come out badly, try <i>Settings → Clean up hiss first</i>.</p>`],
@@ -2474,5 +2499,6 @@ $("#btn-signout").addEventListener("click", async () => {
   window.addEventListener("hashchange", render);
   render();
   setInterval(pollStatus, 1000);
+  setInterval(followTranscription, 2000);
   setInterval(() => { if (route.name === "monitor") loadRecent().then(fillMonitorRecordings); }, 30000);
 })();

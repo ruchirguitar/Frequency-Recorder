@@ -474,12 +474,27 @@ async fn list_recordings(State(app): State<Shared>, Query(q): Query<RecordingsQu
         recs.truncate(limit);
     }
     let b = base.clone();
+    let station = app.station();
+    let job = app.transcription.lock().unwrap().clone();
     let recs = blocking(move || {
+        // what the transcriber will get to; nothing while it's off or has no model
+        let todo: std::collections::HashSet<String> = if matches!(job.state.as_str(), "loading" | "idle" | "working") {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            transcribe::pending(&recs, &station, &b, now).into_iter().map(|r| r.path.clone()).collect()
+        } else {
+            Default::default()
+        };
         recs.into_iter()
             .map(|r| {
                 let t = transcribe::read(&b.join(&r.path));
+                let transcribing = match &t {
+                    None if job.current.as_ref() == Some(&r.path) => Some("working"),
+                    None if todo.contains(&r.path) => Some("waiting"),
+                    _ => None,
+                };
                 let mut v = serde_json::to_value(r).unwrap();
                 v["transcript"] = serde_json::to_value(t).unwrap();
+                v["transcribing"] = json!(transcribing);
                 v
             })
             .collect::<Vec<_>>()

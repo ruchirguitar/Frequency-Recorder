@@ -454,6 +454,36 @@ async fn transcripts_are_listed_and_deleted_with_their_recording() {
 }
 
 #[tokio::test]
+async fn recordings_say_what_is_being_transcribed() {
+    let f = fixture();
+    let (_, st) = call_json(&f.app, "GET", "/api/station", None).await;
+    let mut station = st["station"].clone();
+    station["frequencies"] = json!([{"mhz": 145.4, "transcribe": true}, {"mhz": 145.2}]);
+    station["settings"]["transcription"] = json!(true);
+    assert_eq!(call_json(&f.app, "PUT", "/api/station", Some(station)).await.0, StatusCode::OK);
+    let now = chrono::Local::now();
+    let clip = |freq: &str, min: i64| {
+        let t = now - chrono::Duration::minutes(min);
+        let path = format!("{freq}/{}/{freq}_{}.mp3", t.format("%Y/%m/%d"), t.format("%Y%m%d_%H%M%S"));
+        let full = f.dir.path().join("rec").join(&path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, b"ID3").unwrap();
+        path
+    };
+    let (new, old, other) = (clip("145.400", 1), clip("145.400", 5), clip("145.200", 3));
+    let states = || async {
+        let (_, v) = call_json(&f.app, "GET", "/api/recordings", None).await;
+        [&new, &old, &other].map(|p| v["recordings"].as_array().unwrap().iter().find(|r| r["path"] == json!(p)).unwrap()["transcribing"].clone())
+    };
+
+    let set = |state: &str, current: Option<&String>| *f.app.transcription.lock().unwrap() = crate::transcribe::Status { state: state.into(), current: current.cloned(), ..Default::default() };
+    set("no_model", None);
+    assert_eq!(states().await, [json!(null), json!(null), json!(null)]);
+    set("working", Some(&new));
+    assert_eq!(states().await, [json!("working"), json!("waiting"), json!(null)]);
+}
+
+#[tokio::test]
 async fn transcription_settings_and_status() {
     let f = fixture();
     let (s, v) = call_json(&f.app, "GET", "/api/transcription", None).await;

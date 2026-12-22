@@ -282,6 +282,11 @@ pub trait Recognizer {
 /// Transcribes one recording over by over. A file without a segment log is
 /// one over.
 pub fn transcribe(r: &mut dyn Recognizer, mp3: &Path, overs: &[Over], model: &str, language: &str, clean: bool) -> Transcript {
+    transcribe_with(r, mp3, overs, model, language, clean, &mut |_| {})
+}
+
+/// The same, telling `progress` how much of the speech is done (0 to 1) after each over.
+pub fn transcribe_with(r: &mut dyn Recognizer, mp3: &Path, overs: &[Over], model: &str, language: &str, clean: bool, progress: &mut dyn FnMut(f64)) -> Transcript {
     let mut t = Transcript { model: model.into(), language: language.into(), denoised: clean, ..Default::default() };
     let audio = match decode_mp3(mp3) {
         Ok((x, rate)) if clean => denoise(&to_16k(&x, rate)),
@@ -293,6 +298,8 @@ pub fn transcribe(r: &mut dyn Recognizer, mp3: &Path, overs: &[Over], model: &st
     };
     let total = audio.len() as f64 / SAMPLE_RATE as f64;
     let spans: Vec<(f64, f64)> = if overs.is_empty() { vec![(0.0, total)] } else { overs.iter().map(|o| (o.offset_sec, o.duration_sec)).collect() };
+    let speech: f64 = spans.iter().map(|s| s.1).sum();
+    let mut done = 0.0;
     for (offset, duration) in spans {
         let mut text = String::new();
         let mut heard = None;
@@ -310,6 +317,8 @@ pub fn transcribe(r: &mut dyn Recognizer, mp3: &Path, overs: &[Over], model: &st
             }
         }
         t.overs.push(OverText { offset_sec: offset, duration_sec: duration, text, language: heard });
+        done += duration;
+        progress(if speech > 0.0 { done / speech } else { 1.0 });
     }
     t
 }
@@ -479,6 +488,10 @@ pub struct Status {
     pub state: String,
     /// The recording being transcribed now, relative to the recordings folder.
     pub current: Option<String>,
+    /// How much of its speech is done, 0 to 1. Moves after each over.
+    pub progress: Option<f64>,
+    /// When it was started.
+    pub started_unix: Option<f64>,
     pub waiting: usize,
     pub done_today: usize,
     pub last_error: Option<String>,
@@ -563,10 +576,15 @@ fn worker(app: Arc<crate::AppState>) {
             std::thread::sleep(Duration::from_secs(15));
             continue;
         };
-        set(Status { state: "working".into(), current: Some(rec.path.clone()), waiting: todo.len() - 1, ..base.clone() });
+        set(Status { state: "working".into(), current: Some(rec.path.clone()), progress: Some(0.0), started_unix: Some(now), waiting: todo.len() - 1, ..base.clone() });
         let (model_name, whisper) = loaded.as_mut().unwrap();
         let mp3 = dir.join(&rec.path);
-        let t = transcribe(whisper, &mp3, &rec.overs, model_name, &language_for(&station, rec), st.transcribe_denoise);
+        let t = transcribe_with(whisper, &mp3, &rec.overs, model_name, &language_for(&station, rec), st.transcribe_denoise, &mut |p| {
+            app.transcription.lock().unwrap().progress = Some(p);
+        });
+        if !mp3.exists() {
+            continue; // deleted meanwhile
+        }
         let error = t.error.clone();
         if let Err(e) = write(&mp3, &t) {
             // the folder is read-only or full: wait rather than spin on it
@@ -654,6 +672,10 @@ mod tests {
         assert_eq!(t.overs[0].language.as_deref(), Some("gu"));
         assert_eq!(t.overs[1], OverText { offset_sec: 0.6, duration_sec: 0.2, text: String::new(), language: None });
         assert_eq!((t.model.as_str(), t.language.as_str()), ("ggml-tiny.bin", "gu"));
+
+        let mut steps = vec![];
+        transcribe_with(&mut Fake(vec![]), &path, &overs, "m", "en", false, &mut |p| steps.push((p * 100.0).round()));
+        assert_eq!(steps, vec![71.0, 100.0], "by seconds of speech, skipped overs included");
 
         let whole = transcribe(&mut Fake(vec![]), &path, &[], "m", "en", false);
         let cleaned = transcribe(&mut Fake(vec![]), &path, &[], "m", "en", true);
