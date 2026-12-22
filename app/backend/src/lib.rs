@@ -342,7 +342,7 @@ async fn get_status(State(app): State<Shared>) -> ApiResult {
         .enumerate()
         .map(|(i, f)| {
             let port = LIVE_PORT_BASE + i as u16;
-            let a = app.live.get(port).activity();
+            let a = app.live.activity_of(&f.live_key());
             let net = active_nets.iter().find(|n| (n.mhz - f.mhz).abs() < 0.0005).map(|n| n.name.clone());
             let on_air = a.on_air && running;
             json!({"id": f.id, "mhz": f.mhz, "name": f.name, "port": port, "on_air": on_air, "recording": on_air && enabled && f.record, "level_dbfs": a.level_dbfs, "last_heard_unix": a.last_heard_unix, "net": net})

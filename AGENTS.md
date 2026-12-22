@@ -35,7 +35,9 @@ A Windows desktop app for RTLSDR-Airband aimed at recording ham nets.
     `.segments.tsv`; retention deletes old clips but never
     `Nets/`, nor files whose path and name aren't the engine's (`made_by_app`).
   - `live.rs`: UDP listeners for the engine's live audio (port 17300 + index);
-    a packet in the last 0.6 s means the frequency is on air.
+    a packet in the last 0.6 s means the frequency is on air. Ports go by
+    position, so `assign` (at each engine start) ties them to frequencies and
+    `activity_of` looks up by frequency (`Frequency::live_key`), not port.
   - `spectrum.rs`: receives the engine's spectrum lines (port 17299) for the waterfall.
   - `process.rs`, `libconfig.rs` (parser, used to check generated configs;
     tests round-trip `engine/config/*.conf`), `system.rs` (disk space,
