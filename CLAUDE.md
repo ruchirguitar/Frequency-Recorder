@@ -293,8 +293,7 @@ reason. Test fixtures don't matter.
   read-only devices, and a remote device's theme is its own (localStorage).
   Checked 2026-11-12 through the dev server: sign-in, wrong password,
   downloads, read-only refusals, LAN address answering, switching off closes
-  the port. Not yet tried from a real second device or with the Windows
-  firewall prompt.
+  the port. Checked from a real phone 2026-12-22.
 - Stalled dongle (2026-12-22): the supervisor counts ticks in which no
   waterfall line arrived (`note_lines`). After 4 (about 8 s) the status is
   "waiting" with a message; after 10 the engine is stopped and started again

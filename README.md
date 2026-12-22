@@ -154,9 +154,10 @@ The app has a Help page too (the **?** in the header) that works offline.
   - Notifications.
   - Signing in to Windows with "Start with Windows" on.
   - A scheduled net switching on by itself.
-  - Opening the app from a real second device.
 - If the PC loses power or the receiver crashes, up to the last 30 seconds of
   the transmission being recorded can be lost.
+- Auto-detect never picks Gujarati: set the language on the frequency or net.
+  The Gujarati model writes English and Hindi words in Gujarati letters.
 - Only one dongle is supported at a time.
 - Background hiss on weak signals isn't filtered yet. A voice filter and
   squelch-tail trimming are planned.
