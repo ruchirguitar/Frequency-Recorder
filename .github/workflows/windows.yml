@@ -59,6 +59,8 @@ jobs:
       uses: Swatinem/rust-cache@v2
       with:
         workspaces: app
+        # an older cache holds Whisper built with other flags, and cargo would keep it
+        key: ${{ hashFiles('app/.cargo/config.toml') }}
 
     - name: Backend tests
       working-directory: app
@@ -67,6 +69,16 @@ jobs:
     - name: Build installer
       working-directory: app/src-tauri
       run: npx --yes @tauri-apps/cli@2 build
+
+    - name: Whisper is built with optimisation
+      working-directory: app
+      run: |
+        $projects = Get-ChildItem target/release/build -Recurse -Filter ggml-cpu.vcxproj
+        if (-not $projects) { throw "ggml-cpu.vcxproj not found" }
+        foreach ($p in $projects) {
+          $release = ([xml](Get-Content $p.FullName)).Project.ItemDefinitionGroup | Where-Object { $_.Condition -like "*'Release|*" }
+          if ($release.ClCompile.Optimization -ne "MaxSpeed") { throw "$($p.FullName) is built without /O2" }
+        }
 
     - name: Upload installers
       uses: actions/upload-artifact@v4
