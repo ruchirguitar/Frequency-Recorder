@@ -266,6 +266,14 @@ reason. Test fixtures don't matter.
   "waiting" with a message; after 10 the engine is stopped and started again
   with the usual backoff. Not counted when port 17299 couldn't be opened.
   Tested with a fake engine, not yet with a dongle that really hangs.
+- Several pages open at once (2026-12-22): the setup has a version, a hash of
+  its JSON (`station_rev`; `rev` in `/api/station`, `station_rev` in
+  `/api/status`). `PUT /api/station?rev=` answers 409 with the current setup
+  when `rev` is old; `saveStation` then merges its change in (`merge`, three
+  ways, lists by id) and tries again. Before this, any save from an old page
+  silently undid what another device had saved. `followStation` fetches a new
+  version seen in the status poll and redraws, but not while the pointer is
+  down or a form has unsaved input.
 - Phones (2026-12-21): under 640 px wide the side menu becomes a bottom tab
   bar and everything goes one column; inputs are 16 px so phones don't zoom.
   `.app` has `grid-template-columns: minmax(0, 1fr)`; without it the page grows

@@ -58,6 +58,8 @@ pub struct AppState {
     pub supervisor: Mutex<supervisor::SupervisorState>,
     pub index: recordings::Index,
     station: Mutex<Station>,
+    /// Held while a new setup is checked and saved, so two devices can't save over each other.
+    saving: tokio::sync::Mutex<()>,
     /// Set when station.json couldn't be read at start.
     setup_warning: Option<String>,
     recording_enabled: Mutex<bool>,
@@ -172,6 +174,7 @@ impl AppState {
             supervisor: Mutex::new(Default::default()),
             index: Default::default(),
             station: Mutex::new(station),
+            saving: Default::default(),
             setup_warning,
             recording_enabled: Mutex::new(prefs.recording_enabled),
             notifier: Mutex::new(None),
@@ -242,10 +245,21 @@ fn client_of(c: Option<axum::Extension<remote::Client>>) -> remote::Client {
     c.map(|axum::Extension(c)| c).unwrap_or_default()
 }
 
+/// Tells one version of the setup from another, so a page can see that it's
+/// showing an old one.
+fn station_rev(s: &Station) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(s).unwrap_or_default().hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
 async fn get_station(State(app): State<Shared>, client: Option<axum::Extension<remote::Client>>) -> ApiResult {
+    let station = app.station();
     Ok(Json(json!({
         "client": client_of(client),
-        "station": app.station(),
+        "rev": station_rev(&station),
+        "station": station,
         "ctcss_tones": station::CTCSS_TONES.to_vec(),
         "default_recordings_dir": app.paths.default_recordings_dir,
         "autostart_available": app.paths.autostart_exe.is_some(),
@@ -262,13 +276,27 @@ fn fill_ids(s: &mut Station) {
     }
 }
 
-async fn put_station(State(app): State<Shared>, client: Option<axum::Extension<remote::Client>>, Json(mut new): Json<Station>) -> ApiResult {
+#[derive(Deserialize)]
+struct BasedOn {
+    /// The `rev` of the setup this one was made from.
+    rev: Option<String>,
+}
+
+/// Saves the whole setup. With `?rev=` it's refused (409, with the current
+/// setup) when another device saved in between, so nothing is lost: the page
+/// puts its change into the current one and tries again.
+async fn put_station(State(app): State<Shared>, client: Option<axum::Extension<remote::Client>>, Query(based_on): Query<BasedOn>, Json(mut new): Json<Station>) -> ApiResult {
+    let _saving = app.saving.lock().await;
+    let old = app.station();
+    let old_rev = station_rev(&old);
+    if based_on.rev.is_some_and(|r| r != old_rev) {
+        return Err(ApiError(StatusCode::CONFLICT, json!({"error": "Your setup was changed on another device. Try again.", "station": old, "rev": old_rev})));
+    }
     fill_ids(&mut new);
     let errors = new.validate();
     if !errors.is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, json!({"error": errors[0], "errors": errors})));
     }
-    let old = app.station();
     if client_of(client).remote {
         // other devices can't change who may reach the app, or where it saves on this PC
         new.settings.remote_access = old.settings.remote_access;
@@ -286,7 +314,7 @@ async fn put_station(State(app): State<Shared>, client: Option<axum::Extension<r
     *app.station.lock().unwrap() = new.clone();
     let _ = app.ensure_recordings_dir();
     remote::reconcile(&app).await;
-    Ok(Json(json!({"station": new})))
+    Ok(Json(json!({"rev": station_rev(&new), "station": new})))
 }
 
 async fn get_remote(State(app): State<Shared>) -> ApiResult {
@@ -378,6 +406,7 @@ async fn get_status(State(app): State<Shared>) -> ApiResult {
     let mhz: Vec<f64> = s.frequencies.iter().map(|f| f.mhz).collect();
     Ok(Json(json!({
         "recording_enabled": enabled,
+        "station_rev": station_rev(&s),
         "state": state,
         "problem": sup.problem,
         "started_unix": if running { sup.engine_started_unix } else { None },

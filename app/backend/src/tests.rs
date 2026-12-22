@@ -598,3 +598,28 @@ async fn no_waterfall_port_is_not_a_stall() {
     assert_eq!(app.supervisor.lock().unwrap().restarts, 0);
     app.process.stop(Duration::from_secs(5));
 }
+
+#[tokio::test]
+async fn an_old_page_cannot_save_over_another_devices_change() {
+    let f = fixture();
+    let (_, first) = call_json(&f.app, "PUT", "/api/station", Some(two_repeaters())).await;
+    let (_, got) = call_json(&f.app, "GET", "/api/station", None).await;
+    assert_eq!(got["rev"], first["rev"]);
+    let old = got["rev"].as_str().unwrap().to_string();
+
+    // the phone adds a frequency
+    let mut phone = got["station"].clone();
+    phone["frequencies"].as_array_mut().unwrap().push(json!({"mhz": 145.5, "name": "New"}));
+    let (s, saved) = call_json(&f.app, "PUT", &format!("/api/station?rev={old}"), Some(phone)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_ne!(saved["rev"], got["rev"]);
+    let (_, st) = call_json(&f.app, "GET", "/api/status", None).await;
+    assert_eq!(st["station_rev"], saved["rev"], "open pages can see that it changed");
+
+    // the PC's page, which hasn't noticed, can't undo that
+    let (s, refused) = call_json(&f.app, "PUT", &format!("/api/station?rev={old}"), Some(got["station"].clone())).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(refused["rev"], saved["rev"]);
+    assert_eq!(refused["station"]["frequencies"].as_array().unwrap().len(), 3);
+    assert_eq!(f.app.station().frequencies.len(), 3);
+}
