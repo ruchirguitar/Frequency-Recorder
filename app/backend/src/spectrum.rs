@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 /// How far back the waterfall can be scrolled.
 pub const MAX_AGE_SEC: f64 = 600.0;
-/// A cap on top of the age, for the fastest speeds: 10 minutes at 15 lines a
-/// second, about 18 MB.
-pub const MAX_LINES: usize = 9000;
+/// A cap on top of the age, in case lines come faster than they should: a
+/// little over 10 minutes at the top speed of 30 lines a second, about 41 MB.
+pub const MAX_LINES: usize = 20_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -252,6 +252,17 @@ mod tests {
         assert_eq!(u2.lines.len(), 1, "only the line after the retune");
         assert_eq!(u2.lines[0].centre_hz, 2);
         assert_eq!(u2.first, u2.start);
+    }
+
+    #[test]
+    fn keeps_ten_minutes_at_the_top_speed() {
+        let feed = SpectrumFeed::default();
+        for i in 0..20_000 {
+            feed.push(line(1, 1000.0 + i as f64 / 30.1)); // what a dongle really sends at 30
+        }
+        let u = feed.since(0, usize::MAX);
+        let kept = u.lines.last().unwrap().at_unix - u.lines[0].at_unix;
+        assert!((599.0..=600.0).contains(&kept), "{kept} s");
     }
 
     #[test]
