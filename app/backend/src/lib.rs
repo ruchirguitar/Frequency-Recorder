@@ -558,15 +558,32 @@ async fn live_chunk(State(app): State<Shared>, UrlPath(port): UrlPath<u16>, Quer
     Ok(Json(json!({"chunk": base64::engine::general_purpose::STANDARD.encode(chunk), "next": next})))
 }
 
-/// New waterfall lines since `since`, as one base64 block of little-endian f32 dB values.
-async fn get_spectrum(State(app): State<Shared>, Query(q): Query<Since>) -> ApiResult {
+#[derive(Deserialize)]
+struct SpectrumQuery {
+    #[serde(default)]
+    since: u64,
+    /// Older lines than this sequence number instead, for scrolling back.
+    before: Option<u64>,
+    limit: Option<usize>,
+}
+
+/// Waterfall lines as one base64 block of little-endian i16 tenths of a dB,
+/// with each line's time and which channels' squelch was open.
+async fn get_spectrum(State(app): State<Shared>, Query(q): Query<SpectrumQuery>) -> ApiResult {
     if let Some(err) = app.spectrum.ensure_listening(station::SPECTRUM_PORT) {
         return Err(bad_request(format!("Could not listen for the spectrum: {err}")));
     }
-    let u = app.spectrum.since(q.since);
+    let limit = q.limit.unwrap_or(900).clamp(1, 2000);
+    let u = match q.before {
+        Some(before) => app.spectrum.before(before, limit),
+        None => app.spectrum.since(q.since, limit),
+    };
     let last = u.lines.last();
-    let bytes: Vec<u8> = u.lines.iter().flat_map(|l| l.db.iter().flat_map(|v| v.to_le_bytes())).collect();
+    let bytes: Vec<u8> = u.lines.iter().flat_map(|l| l.db.iter().flat_map(|v| ((v * 10.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes())).collect();
+    let open: Vec<Vec<u32>> = u.lines.iter().map(|l| l.channels.iter().filter(|c| c.open).map(|c| c.freq_hz).collect()).collect();
     Ok(Json(json!({
+        "start": u.start,
+        "first": u.first,
         "next": u.next,
         "live": u.live,
         "count": u.lines.len(),
@@ -574,6 +591,8 @@ async fn get_spectrum(State(app): State<Shared>, Query(q): Query<Since>) -> ApiR
         "centre_hz": last.map(|l| l.centre_hz),
         "sample_rate": last.map(|l| l.sample_rate),
         "channels": last.map(|l| l.channels.clone()).unwrap_or_default(),
+        "times": u.lines.iter().map(|l| l.at_unix).collect::<Vec<_>>(),
+        "open": open,
         "data": base64::engine::general_purpose::STANDARD.encode(bytes),
     })))
 }

@@ -28,9 +28,12 @@ frequencies. Some parts haven't been tried by hand yet (see
   - Peak hold, zoom and pan.
   - A choice of scroll speed.
   - A gain slider.
+  - Pause, then scroll back through the last 10 minutes.
 
-  Each frequency has its own colour and a squelch line you can drag. Click
-  the waterfall to add a frequency there.
+  Each frequency has its own colour and a squelch line you can drag. A
+  coloured bar beside it marks each time it was on air; click the waterfall
+  there to hear that moment. The time, frequency and level show under the
+  pointer. Click an empty spot to add a frequency there.
 - **Squelch per frequency**, 0 to 9 like the SQL knob on a handheld. Changes
   apply immediately without interrupting recording. An optional CTCSS tone
   ignores other stations on the same frequency.
