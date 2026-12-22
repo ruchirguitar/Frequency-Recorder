@@ -283,7 +283,11 @@ reason. Test fixtures don't matter.
 - Recording safety (2026-12-22): `recover_unfinished` renames `.mp3.tmp` /
   `.segments.tsv.tmp` left by a crash or power cut, before an engine start, at
   app start and whenever the engine didn't stop cleanly
-  (`SupervisorState.stopped_cleanly`). `station.backup.json` is the last good
+  (`SupervisorState.stopped_cleanly`). The engine logs an over only when it
+  ends, so `complete_log` adds the one that was cut off, measured from the mp3
+  (`mp3_seconds`). The engine holds up to the first 30 s of each over in
+  memory to even out its loudness, so a crash still loses that much of a new
+  over. `station.backup.json` is the last good
   setup: `load_station` sets an unreadable `station.json` aside as
   `station.damaged-<unix>.json`, uses the backup and warns. "Output disabled"
   in the engine log also shows a warning. Paths in `engine.conf` are UTF-8:
