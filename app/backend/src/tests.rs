@@ -532,3 +532,69 @@ async fn deleting_a_frequency_does_not_make_the_next_one_active() {
     supervisor::tick(&f.app, now);
     assert_eq!(notices.lock().unwrap().last().unwrap(), "Repeater B (145.200 MHz) is active", "real activity still notifies");
 }
+
+/// Stands in for the engine: runs until its stdin closes.
+fn idle_engine(dir: &Path) -> String {
+    let path = dir.join(if cfg!(windows) { "engine.cmd" } else { "engine.sh" });
+    std::fs::write(&path, if cfg!(windows) { "@more >nul\r\n" } else { "#!/bin/sh\ncat >/dev/null\n" }).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path.to_string_lossy().into_owned()
+}
+
+#[tokio::test]
+async fn a_stalled_dongle_restarts_the_engine() {
+    let f = fixture();
+    let app = AppState::new(Paths { engine_binary: idle_engine(f.dir.path()), ..f.app.paths.clone() });
+    let (s, _) = call_json(&app, "PUT", "/api/station", Some(two_repeaters())).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(app.spectrum.ensure_listening(0), None);
+    let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap().and_hms_opt(12, 0, 0).unwrap();
+    let line = || spectrum::Line { centre_hz: 145_300_000, sample_rate: 2_560_000, db: vec![-60.0], channels: vec![], at_unix: supervisor::now_unix() };
+    let sup = || app.supervisor.lock().unwrap().clone();
+
+    supervisor::tick(&app, now);
+    assert!(app.process.status().running, "{:?}", sup().problem);
+    for _ in 0..30 {
+        app.spectrum.push(line());
+        supervisor::tick(&app, now);
+    }
+    assert!(app.process.status().running && !sup().dongle_quiet(), "a steady signal is left alone");
+
+    // a short gap is shown, and goes away by itself
+    (0..5).for_each(|_| supervisor::tick(&app, now));
+    let (_, st) = call_json(&app, "GET", "/api/status", None).await;
+    assert_eq!(st["state"], "waiting");
+    assert!(st["problem"].as_str().unwrap().contains("stopped sending"));
+    app.spectrum.push(line());
+    supervisor::tick(&app, now);
+    assert!(app.process.status().running && sup().problem.is_none());
+
+    // a long one restarts the engine
+    let pid = app.process.status().pid;
+    (0..10).for_each(|_| supervisor::tick(&app, now));
+    assert!(!app.process.status().running);
+    assert!(sup().problem.unwrap().contains("stopped sending"));
+    supervisor::tick(&app, now);
+    assert!(!app.process.status().running, "waits before trying again");
+    app.supervisor.lock().unwrap().retry_at = None;
+    supervisor::tick(&app, now);
+    assert!(app.process.status().running && app.process.status().pid != pid);
+    assert_eq!(sup().restarts, 1);
+    app.process.stop(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn no_waterfall_port_is_not_a_stall() {
+    let f = fixture();
+    let app = AppState::new(Paths { engine_binary: idle_engine(f.dir.path()), ..f.app.paths.clone() });
+    call_json(&app, "PUT", "/api/station", Some(two_repeaters())).await;
+    let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap().and_hms_opt(12, 0, 0).unwrap();
+    (0..15).for_each(|_| supervisor::tick(&app, now));
+    assert!(app.process.status().running);
+    assert_eq!(app.supervisor.lock().unwrap().restarts, 0);
+    app.process.stop(Duration::from_secs(5));
+}

@@ -159,6 +159,14 @@ impl SpectrumFeed {
             .clone()
     }
 
+    /// How many lines have ever arrived, or None when the app can't receive them.
+    pub fn received(&self) -> Option<u64> {
+        match self.started.get() {
+            Some(None) => Some(self.store.lock().unwrap().next_seq()),
+            _ => None,
+        }
+    }
+
     /// The lines after `since`, at most the newest `limit` of them.
     pub fn since(&self, since: u64, limit: usize) -> Update {
         let s = self.store.lock().unwrap();

@@ -323,6 +323,9 @@ async fn get_status(State(app): State<Shared>) -> ApiResult {
 
     let state = if s.frequencies.is_empty() {
         "setup"
+    } else if running && sup.dongle_quiet() {
+        // not "armed": nothing can be recorded until the dongle delivers again
+        "waiting"
     } else if running && sup.engine_started.is_some_and(|t| t.elapsed() >= STARTING_FOR) {
         // armed: auto-record is on and waits for squelch to open; what is
         // being written right now is each frequency's `recording`
