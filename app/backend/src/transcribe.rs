@@ -9,6 +9,7 @@
 //!
 //! The engine's mp3s are 8 kHz (MP3_RATE); Whisper needs 16 kHz mono.
 
+use crate::gujarati::Gujarati;
 use crate::recordings::{Over, Recording};
 use crate::station::Station;
 use serde::{Deserialize, Serialize};
@@ -408,12 +409,35 @@ pub fn redo_as(asked: &str, heard: &str, text: &str) -> Option<&'static str> {
     }
 }
 
+/// What can be transcribed with the models there are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ready {
+    pub whisper: bool,
+    pub gujarati: bool,
+}
+
+impl Ready {
+    pub fn of(app: &crate::AppState, station: &Station) -> Ready {
+        let models = models_dir(&app.paths.data_dir);
+        let model = &station.settings.transcribe_model;
+        Ready {
+            whisper: !model.is_empty() && cpu_supported() && models.join(model).is_file(),
+            gujarati: Gujarati::find(&app.paths.speech_binary, &models).is_some(),
+        }
+    }
+
+    /// Whisper stands in for Gujarati when its own model isn't there.
+    fn can(&self, language: &str) -> bool {
+        self.whisper || (language == "gu" && self.gujarati)
+    }
+}
+
 /// Recordings still to do, newest first.
-pub fn pending<'a>(recs: &'a [Recording], station: &Station, base: &Path, now_unix: f64) -> Vec<&'a Recording> {
+pub fn pending<'a>(recs: &'a [Recording], station: &Station, base: &Path, now_unix: f64, ready: Ready) -> Vec<&'a Recording> {
     let mut out: Vec<&Recording> = recs
         .iter()
         .filter(|r| now_unix - r.start_unix <= MAX_AGE_DAYS * 86400.0)
-        .filter(|r| wanted(station, r))
+        .filter(|r| wanted(station, r) && ready.can(&language_for(station, r)))
         .filter(|r| !transcript_path(&base.join(&r.path)).exists())
         .collect();
     out.sort_by(|a, b| b.start_unix.total_cmp(&a.start_unix));
@@ -545,7 +569,7 @@ pub fn installed_models(data_dir: &Path) -> Vec<String> {
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().to_str().map(String::from))
-        .filter(|n| n.ends_with(".bin"))
+        .filter(|n| n.ends_with(".bin") || n == crate::gujarati::MODEL_FILE)
         .collect();
     out.sort();
     out
@@ -579,22 +603,31 @@ fn worker(app: Arc<crate::AppState>) {
             std::thread::sleep(Duration::from_secs(5));
             continue;
         }
-        if !cpu_supported() {
-            set(Status { state: "unsupported".into(), ..base });
-            std::thread::sleep(Duration::from_secs(60));
-            continue;
-        }
-        let model_path = models_dir(&app.paths.data_dir).join(&st.transcribe_model);
-        if st.transcribe_model.is_empty() || !model_path.is_file() {
+        let ready = Ready::of(&app, &station);
+        if !ready.whisper {
             loaded = None;
-            set(Status { state: "no_model".into(), ..base });
-            std::thread::sleep(Duration::from_secs(5));
-            continue;
+            if !ready.gujarati {
+                set(Status { state: if cpu_supported() { "no_model" } else { "unsupported" }.into(), ..base });
+                std::thread::sleep(Duration::from_secs(5));
+                continue;
+            }
         }
-        if loaded.as_ref().map(|(name, _)| name != &st.transcribe_model).unwrap_or(true) {
+        let models = models_dir(&app.paths.data_dir);
+        let dir = app.recordings_dir();
+        let recs = app.index.scan(&dir);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let todo = pending(&recs, &station, &dir, now, ready);
+        let Some(rec) = todo.first() else {
+            set(Status { state: "idle".into(), ..base });
+            std::thread::sleep(Duration::from_secs(15));
+            continue;
+        };
+        let language = language_for(&station, rec);
+        let mut gujarati = if language == "gu" { Gujarati::find(&app.paths.speech_binary, &models) } else { None };
+        if gujarati.is_none() && loaded.as_ref().map_or(true, |(name, _)| name != &st.transcribe_model) {
             loaded = None;
             set(Status { state: "loading".into(), ..base.clone() });
-            match Whisper::load(&model_path) {
+            match Whisper::load(&models.join(&st.transcribe_model)) {
                 Ok(w) => loaded = Some((st.transcribe_model.clone(), w)),
                 Err(e) => {
                     last_error = Some(e);
@@ -604,19 +637,14 @@ fn worker(app: Arc<crate::AppState>) {
                 }
             }
         }
-        let dir = app.recordings_dir();
-        let recs = app.index.scan(&dir);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-        let todo = pending(&recs, &station, &dir, now);
-        let Some(rec) = todo.first() else {
-            set(Status { state: "idle".into(), ..base });
-            std::thread::sleep(Duration::from_secs(15));
-            continue;
+        let (model_name, recognizer): (&str, &mut dyn Recognizer) = match (&mut gujarati, &mut loaded) {
+            (Some(g), _) => (crate::gujarati::MODEL_FILE, g),
+            (None, Some((name, w))) => (name, w),
+            (None, None) => continue, // the Gujarati model was deleted just now
         };
         set(Status { state: "working".into(), current: Some(rec.path.clone()), progress: Some(0.0), started_unix: Some(now), waiting: todo.len() - 1, ..base.clone() });
-        let (model_name, whisper) = loaded.as_mut().unwrap();
         let mp3 = dir.join(&rec.path);
-        let t = transcribe_with(whisper, &mp3, &rec.overs, model_name, &language_for(&station, rec), st.transcribe_denoise, &mut |p| {
+        let t = transcribe_with(recognizer, &mp3, &rec.overs, model_name, &language, st.transcribe_denoise, &mut |p| {
             app.transcription.lock().unwrap().progress = Some(p);
         });
         if !mp3.exists() {
@@ -751,10 +779,18 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("145.400")).unwrap();
         std::fs::write(transcript_path(&dir.path().join("145.400/done.mp3")), "{}").unwrap();
 
-        let paths = |s: &Station| pending(&recs, s, dir.path(), now).iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+        let all = Ready { whisper: true, gujarati: false };
+        let paths = |s: &Station| pending(&recs, s, dir.path(), now, all).iter().map(|r| r.path.clone()).collect::<Vec<_>>();
         assert_eq!(paths(&station), vec!["145.400/b.mp3", "Nets/Morning/d.mp3", "145.400/a.mp3"]);
         station.settings.transcribe_nets = false;
         assert_eq!(paths(&station), vec!["145.400/b.mp3", "145.400/a.mp3"]);
+
+        // with only the Gujarati model, only what's set to Gujarati
+        let only_gujarati = |s: &Station| pending(&recs, s, dir.path(), now, Ready { whisper: false, gujarati: true }).len();
+        assert_eq!(only_gujarati(&station), 0);
+        station.frequencies[0].language = "gu".into();
+        assert_eq!(only_gujarati(&station), 2);
+        assert!(pending(&recs, &station, dir.path(), now, Ready { whisper: false, gujarati: false }).is_empty());
     }
 
     #[test]
@@ -896,10 +932,10 @@ mod tests {
 
         assert!(installed_models(dir.path()).is_empty());
         std::fs::create_dir_all(models_dir(dir.path())).unwrap();
-        for n in ["ggml-small.bin", "ggml-base.bin", "notes.txt", "ggml-small.bin.part"] {
+        for n in ["ggml-small.bin", "ggml-base.bin", "notes.txt", "ggml-small.bin.part", crate::gujarati::MODEL_FILE, "other.onnx"] {
             std::fs::write(models_dir(dir.path()).join(n), "x").unwrap();
         }
-        assert_eq!(installed_models(dir.path()), vec!["ggml-base.bin", "ggml-small.bin"]);
+        assert_eq!(installed_models(dir.path()), vec!["ggml-base.bin", "ggml-small.bin", crate::gujarati::MODEL_FILE]);
     }
 
     /// Real Whisper, run by hand:

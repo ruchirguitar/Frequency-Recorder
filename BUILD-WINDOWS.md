@@ -61,6 +61,13 @@ ldd engine/build/src/rtl_airband.exe | awk '/ucrt64/ {print $3}' | xargs -r -I{}
 cp -r /ucrt64/lib/SoapySDR "$out/" 2>/dev/null || true
 ```
 
+The Gujarati model runs in sherpa-onnx's own program, which isn't in this
+repository. Get it once (32 MB; the workflow does the same), in the same window:
+
+```bash
+bash app/src-tauri/fetch-speech.sh
+```
+
 and in a normal PowerShell window:
 
 ```powershell
@@ -82,7 +89,7 @@ Installers land in `app\target\release\bundle\nsis\` (`.exe`) and `...\bundle\ms
 | Auto-record / Listen only switch | `%APPDATA%\org.frequencyrecorder.app\state.json` |
 | Network-access password (salted hash only) | `%APPDATA%\org.frequencyrecorder.app\remote.json` |
 | Engine config the app writes (don't edit) | `%APPDATA%\org.frequencyrecorder.app\engine.conf` |
-| Transcription models (Whisper `ggml-*.bin`, `.part` while downloading) | `%APPDATA%\org.frequencyrecorder.app\models\` |
+| Transcription models (Whisper `ggml-*.bin`, Gujarati `indicconformer-gu-int8.onnx`, `.part` while downloading) | `%APPDATA%\org.frequencyrecorder.app\models\` |
 | Transcripts | Next to each recording, `<name>.transcript.json` |
 | Recordings (default, changeable in Settings) | `Documents\Frequency Recordings\<freq>\` and `...\Nets\<net name>\` |
 

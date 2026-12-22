@@ -1415,7 +1415,11 @@ async function loadTranscription() {
   try { info = await api("/api/transcription"); } catch (e) { $("#tx-status").textContent = e.message; return; }
   renderModels(info);
   const st = info.status;
-  const text = !info.cpu_supported ? "This PC's processor is too old for transcription: it needs AVX2. Intel Core and AMD processors from 2015 on have it; many Celeron and Pentium chips don't, even recent ones."
+  const canWhisper = info.cpu_supported && info.models.includes(station.settings.transcribe_model);
+  const guModel = info.catalog.find((m) => m.language === "gu");
+  const hasGu = !!guModel && info.models.includes(guModel.file);
+  const wantsGu = [station.settings.transcribe_language, ...station.frequencies.map((f) => f.language), ...station.nets.map((n) => n.language)].includes("gu");
+  const text = !info.cpu_supported && !hasGu ? "This PC's processor is too old for transcription: it needs AVX2. Intel Core and AMD processors from 2015 on have it; many Celeron and Pentium chips don't, even recent ones."
     : {
       off: "Off.",
       unsupported: "This PC's processor is too old for transcription.",
@@ -1424,7 +1428,10 @@ async function loadTranscription() {
       idle: `Up to date${st.done_today ? ` · ${st.done_today} transcribed today` : ""}.`,
       working: `Transcribing ${st.current || ""}${st.waiting ? ` · ${st.waiting} waiting` : ""}`,
     }[st.state] || st.state;
-  $("#tx-status").textContent = text + (st.last_error ? ` Last problem: ${st.last_error}` : "");
+  const missing = st.state === "off" ? ""
+    : hasGu && !canWhisper ? " Only recordings set to Gujarati are turned into text until you choose a model for the other languages."
+    : wantsGu && !hasGu ? " Download the Gujarati model too: without it, Gujarati is written as Hindi." : "";
+  $("#tx-status").textContent = text + missing + (st.last_error ? ` Last problem: ${st.last_error}` : "");
   txTimer = setTimeout(loadTranscription, info.download && ["downloading", "retrying", "checking"].includes(info.download.state) ? 1000 : 3000);
 }
 
@@ -1444,7 +1451,7 @@ function renderModels(info) {
       const what = dl.state === "checking" ? "Checking…" : dl.state === "retrying" ? `Connection dropped, retrying · ${pct}%` : `${mb(dl.bytes)} of ${mb(dl.total)} · ${pct}%`;
       right = `<div class="dl-bar"><i style="width:${pct}%"></i></div><span class="hint">${what}</span><button class="btn" type="button" data-act="model-cancel">Cancel</button>`;
     } else if (installed) {
-      right = (file === cur ? `<span class="tag amber">In use</span>` : `<button class="btn rw" type="button" data-act="model-use" data-file="${esc(file)}">Use</button>`)
+      right = (opts.language ? `<span class="tag amber">Used for Gujarati</span>` : file === cur ? `<span class="tag amber">In use</span>` : `<button class="btn rw" type="button" data-act="model-use" data-file="${esc(file)}">Use</button>`)
         + `<button class="btn ghost icon rw" type="button" data-act="model-delete" data-file="${esc(file)}" aria-label="Delete ${esc(title)}">${ICON.trash}</button>`;
     } else if (opts.catalog) {
       right = `<button class="btn rw ${opts.recommended ? "primary" : ""}" type="button" data-act="model-download" data-file="${esc(file)}" ${active ? "disabled" : ""}>Download ${size ? mb(size) : ""}</button>`;
@@ -1453,18 +1460,19 @@ function renderModels(info) {
     }
     const failed = mine && ["failed", "cancelled"].includes(dl.state) && !installed;
     return `<div class="model ${file === cur ? "current" : ""}">
-      <div class="text"><div class="title">${esc(title)}${opts.recommended ? ` <span class="tag">Recommended for Gujarati and Hindi</span>` : ""}</div>
+      <div class="text"><div class="title">${esc(title)}${opts.recommended ? ` <span class="tag">Recommended for English and Hindi</span>` : ""}</div>
         <div class="sub">${esc(note)}</div>
         ${failed && dl.error ? `<div class="hint bad">${esc(dl.error)}</div>` : ""}${failed && dl.state === "cancelled" ? `<div class="hint">Cancelled. Downloading again carries on from ${mb(dl.bytes)}.</div>` : ""}</div>
       <div class="model-act">${right}</div></div>`;
   };
   const known = new Set(info.catalog.map((m) => m.file));
   const others = [...new Set([...info.models, ...(cur ? [cur] : [])])].filter((f) => !known.has(f));
-  box.innerHTML = info.catalog.map((m) => row(m.file, m.label, m.note, m.bytes, { catalog: true, recommended: m.recommended })).join("")
+  box.innerHTML = info.catalog.map((m) => row(m.file, m.label, m.note, m.bytes, { catalog: true, recommended: m.recommended, language: m.language })).join("")
     + others.map((f) => row(f, f, "Added by hand to the models folder.", 0)).join("");
-  $("#tx-models-hint").innerHTML = `Downloaded from the whisper.cpp project on Hugging Face and checked before use. Kept in <span class="mono">${esc(info.models_dir)}</span>`;
+  $("#tx-models-hint").innerHTML = `Downloaded from Hugging Face (Whisper from the whisper.cpp project, Gujarati from AI4Bharat's IndicConformer) and checked before use. Kept in <span class="mono">${esc(info.models_dir)}</span>`;
   // a finished download becomes the model in use when none is chosen yet
-  if (dl && dl.state === "done" && !cur && info.models.includes(dl.file) && !client.read_only) useModel(dl.file);
+  const own = dl && info.catalog.some((m) => m.file === dl.file && m.language);
+  if (dl && dl.state === "done" && !cur && !own && info.models.includes(dl.file) && !client.read_only) useModel(dl.file);
 }
 
 async function useModel(file) {
@@ -1560,10 +1568,11 @@ const HELP = [
   ["transcription", "Transcription", `
     <p>The app can turn nets, and any frequency you choose, into text, on this PC; nothing is sent anywhere.</p>
     <ol>
-      <li>In <a href="#/settings">Settings → Transcription</a>, turn it on and download a model. <b>Large v3 Turbo</b> (574 MB) is the one for Gujarati and Hindi; Base (60 MB) is faster but only good for English. If the connection drops, the download carries on where it stopped.</li>
+      <li>In <a href="#/settings">Settings → Transcription</a>, turn it on and download a model. <b>Large v3 Turbo</b> (574 MB) is the one for English and Hindi; Base (60 MB) is faster but only good for English. For Gujarati, download <b>Gujarati (IndicConformer)</b> (198 MB) as well: the others write Gujarati as Hindi. If the connection drops, the download carries on where it stopped.</li>
       <li>Nets are transcribed by default. For other frequencies, turn on <i>Turn recordings into text</i> in the frequency's settings.</li>
-      <li>The language is set in Settings for everything, and can be changed for one frequency or net in its own settings (<i>Language it's spoken in</i>). Choosing Gujarati or Hindi, rather than Auto, gives the most reliable script.</li>
-      <li>The text appears under each recording on <a href="#/recordings">Recordings</a>. With Large v3 Turbo, allow about a minute for each over, more on a slower PC. Until then it says <i>Turning into text…</i> or <i>Waiting to be turned into text</i>. Click a time to hear that over.</li>
+      <li>The language is set in Settings for everything, and can be changed for one frequency or net in its own settings (<i>Language it's spoken in</i>). </li>
+      <li>The Gujarati model is used only where the language is set to Gujarati, not on Auto. It writes everything in Gujarati script, so English and Hindi words come out in Gujarati letters too.</li>
+      <li>The text appears under each recording on <a href="#/recordings">Recordings</a>. With Large v3 Turbo, allow about a minute for each over, more on a slower PC; the Gujarati model takes a few seconds. Until then it says <i>Turning into text…</i> or <i>Waiting to be turned into text</i>. Click a time to hear that over.</li>
     </ol>
     <p><b>Search</b> what was said with the box on <a href="#/recordings">Recordings</a>: a callsign, a name or a word, in any of the three languages. Every word must be there; part of a word is enough ("vu2" finds VU22PR). Click a result to hear that over.</p>
     <p>It works through the last 7 days, newest first, in the background, and uses at most half the PC's cores so recording isn't disturbed. Callsigns and names often come out wrong; listen when it matters. If weak stations come out badly, try <i>Settings → Clean up hiss first</i>.</p>`],
@@ -1908,7 +1917,7 @@ function viewNetEditor(main) {
         <div class="field"><label for="net-start">Starts</label><input type="time" id="net-start" value="${esc(d.start)}"></div>
         <div class="field"><label for="net-end">Ends</label><input type="time" id="net-end" value="${esc(d.end)}"><span class="hint">An end before the start means it runs past midnight.</span></div>
         <div class="field"><label for="net-lang">Language it's spoken in</label><select id="net-lang">${langOptions(d.language)}</select>
-          <span class="hint">For turning the net into text. Auto suits nets that switch between languages.</span></div>
+          <span class="hint">For turning the net into text. Auto suits nets that switch between English and Hindi; choose Gujarati for a Gujarati net.</span></div>
       </div>
       <div class="field"><span class="label" id="days-label">Days</span>
         <div class="days" role="group" aria-labelledby="days-label">${DAY_NAMES.map((n, i) => `<button type="button" data-act="net-day" data-day="${i}" aria-pressed="${d.days.includes(i)}">${n}</button>`).join("")}</div></div>
@@ -2080,14 +2089,14 @@ function viewSettings(main) {
       <div class="hint">Beeps between overs and loudness evening are set on the <a href="#/nets">Nets</a> page.</div>
     </div></section>
 
-    <section class="panel" aria-label="Transcription"><div class="panel-head"><h2>Transcription</h2><span class="muted">Turns speech into text, on this PC, with Whisper</span></div><div class="panel-body" style="padding-top:4px">
+    <section class="panel" aria-label="Transcription"><div class="panel-head"><h2>Transcription</h2><span class="muted">Turns speech into text, on this PC</span></div><div class="panel-body" style="padding-top:4px">
       ${switchRow("transcription", "Transcribe recordings", "Runs in the background after each recording finishes. Uses about half the processor while it works.", s.transcription)}
       ${switchRow("transcribe_nets", "Transcribe nets", "Every net recording. Other frequencies have their own switch in their settings.", s.transcribe_nets)}
       ${switchRow("transcribe_denoise", "Clean up hiss first", "Try it if weak stations come out badly. In testing it made little difference, and it sometimes changes a word. Recordings themselves are never changed.", s.transcribe_denoise)}
       <div class="form-grid">
         <div class="field"><label for="s-tx-lang">Language</label>
           <select id="s-tx-lang" data-setting="transcribe_language">${opt(["auto", "en", "gu", "hi"], s.transcribe_language || "auto", (v) => TX_LANGS[v])}</select>
-          <span class="hint">Auto works out the language of each over, for nets that switch between them.</span></div>
+          <span class="hint">Auto works out the language of each over, but writes Gujarati as Hindi. Choose Gujarati to use the Gujarati model.</span></div>
       </div>
       <div class="field"><span class="label">Model</span>
         <div class="models" id="tx-models"></div>

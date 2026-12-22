@@ -55,6 +55,12 @@ jobs:
     - name: Engine runs outside MSYS2
       run: .\app\src-tauri\engine-bin\rtl_airband.exe -v
 
+    - name: Bundle the Gujarati speech program
+      shell: bash
+      run: |
+        bash app/src-tauri/fetch-speech.sh
+        ./app/src-tauri/speech-bin/sherpa-onnx-offline.exe --help 2>&1 | grep -q nemo-ctc-model
+
     - name: Rust cache
       uses: Swatinem/rust-cache@v2
       with:

@@ -14,13 +14,14 @@ use tauri_plugin_notification::NotificationExt;
 /// restarts. Falls back to any free port if it is taken.
 const PREFERRED_PORT: u16 = 5050;
 
-fn engine_binary(resources: &Path) -> String {
-    let name = if cfg!(windows) { "rtl_airband.exe" } else { "rtl_airband" };
-    let bundled = resources.join("engine").join(name);
-    if bundled.is_file() {
-        bundled.to_string_lossy().into_owned()
+/// A bundled program, or its bare name if it isn't there (running from source).
+fn bundled(resources: &Path, folder: &str, name: &str) -> String {
+    let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let path = resources.join(folder).join(&name);
+    if path.is_file() {
+        path.to_string_lossy().into_owned()
     } else {
-        name.to_string()
+        name
     }
 }
 
@@ -57,7 +58,8 @@ fn main() {
                 ui_dir: resources.join("ui"),
                 data_dir: data,
                 default_recordings_dir: documents.join("Frequency Recordings"),
-                engine_binary: engine_binary(&resources),
+                engine_binary: bundled(&resources, "engine", "rtl_airband"),
+                speech_binary: bundled(&resources, "speech", "sherpa-onnx-offline"),
                 autostart_exe: std::env::current_exe().ok(),
             });
             app.manage(state.clone());

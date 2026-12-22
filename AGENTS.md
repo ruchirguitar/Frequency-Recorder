@@ -58,7 +58,8 @@ A Windows desktop app for RTLSDR-Airband aimed at recording ham nets.
   (tauri-plugin-notification), hides to the tray on close when
   `close_to_tray` is set, starts hidden with `--hidden` (used by autostart), and
   allows one instance only. Bundles `app/ui` and `src-tauri/engine-bin/` (the
-  engine exe + DLLs, filled in by CI or by hand, not committed).
+  engine exe + DLLs, filled in by CI or by hand, not committed) and
+  `src-tauri/speech-bin/` (the Gujarati speech program, same).
 - `.github/workflows/windows.yml`: builds the engine with MSYS2, runs backend
   tests and produces the NSIS/MSI installers as artifacts.
 
@@ -214,6 +215,21 @@ reason. Test fixtures don't matter.
   `installed_models` lists). A finished download becomes the model in use if
   none was chosen. Checked against the real server: cancel at 2.8 MB, resumed
   from 2,822,413 bytes, finished, checksum matched.
+- Gujarati (2026-12-22, `gujarati.rs`): Whisper writes Gujarati as Hindi
+  (Turbo gave it a 0-4% chance of being Gujarati on real recordings), so where
+  `language_for` is `gu` and the model is installed, the worker uses
+  AI4Bharat's IndicConformer (int8 ONNX, 198 MB, in `CATALOG` with
+  `language: Some("gu")`; never `transcribe_model`). It runs in sherpa-onnx's
+  `sherpa-onnx-offline.exe` (`speech-bin/` -> `speech/`, fetched by
+  `fetch-speech.sh`, pinned by SHA-256), one run per over at low priority: the
+  static library is built for another C runtime than ours, and a crash there
+  can't take the app down. File names are relative because the program can't
+  be relied on with non-English paths. The model drops words in audio over
+  about 15 s and crashes on 4 minutes, so `pieces` cuts overs at the quietest
+  moment, at most 10 s each. It writes only Gujarati script and Auto never
+  picks it. Without it Whisper stands in; with only it, just recordings set to
+  Gujarati are done (`Ready`). The vocabulary (`assets/indicconformer-tokens.txt`)
+  is compiled in and must stay byte for byte (`.gitattributes`).
 - Transcription progress (2026-12-22): `Status.progress` moves after each over
   (Whisper itself gives nothing useful within one), `/api/recordings` marks each
   recording `transcribing`: `working`, `waiting` or null, and Recordings polls

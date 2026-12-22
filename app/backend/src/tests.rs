@@ -18,6 +18,7 @@ fn fixture() -> Fixture {
         data_dir: dir.path().join("data"),
         default_recordings_dir: dir.path().join("rec"),
         engine_binary: dir.path().join("no-such-engine.exe").to_string_lossy().into_owned(),
+        speech_binary: dir.path().join("no-such-program.exe").to_string_lossy().into_owned(),
         autostart_exe: None,
     });
     Fixture { dir, app }
@@ -460,6 +461,9 @@ async fn recordings_say_what_is_being_transcribed() {
     let mut station = st["station"].clone();
     station["frequencies"] = json!([{"mhz": 145.4, "transcribe": true}, {"mhz": 145.2}]);
     station["settings"]["transcription"] = json!(true);
+    station["settings"]["transcribe_model"] = json!("ggml-test.bin");
+    std::fs::create_dir_all(f.dir.path().join("data/models")).unwrap();
+    std::fs::write(f.dir.path().join("data/models/ggml-test.bin"), "x").unwrap();
     assert_eq!(call_json(&f.app, "PUT", "/api/station", Some(station)).await.0, StatusCode::OK);
     let now = chrono::Local::now();
     let clip = |freq: &str, min: i64| {
