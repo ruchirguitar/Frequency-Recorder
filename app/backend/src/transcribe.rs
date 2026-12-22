@@ -23,8 +23,15 @@ pub const LANGUAGES: [&str; 4] = ["auto", "en", "gu", "hi"];
 pub const MAX_AGE_DAYS: f64 = 7.0;
 /// Audio either side of an over, so the first and last words aren't clipped.
 const PAD_SEC: f64 = 0.2;
+/// The same where another over follows. The engine puts 0.4 s between overs
+/// with a beep in the middle, which Whisper hears as "Thank you.". Decoded, the
+/// beep runs from 0.14 s after one over to 0.05 s before the next.
+const PAD_BEFORE_BEEP_SEC: f64 = 0.1;
 /// Overs shorter than this are a key-up or a squelch tail, not speech.
 const MIN_OVER_SEC: f64 = 0.4;
+/// Up to this long, an over also has to have some voice in it (`has_voice`):
+/// Whisper makes up words for a silent key-up.
+const SHORT_OVER_SEC: f64 = 1.5;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct OverText {
@@ -300,13 +307,15 @@ pub fn transcribe_with(r: &mut dyn Recognizer, mp3: &Path, overs: &[Over], model
     let spans: Vec<(f64, f64)> = if overs.is_empty() { vec![(0.0, total)] } else { overs.iter().map(|o| (o.offset_sec, o.duration_sec)).collect() };
     let speech: f64 = spans.iter().map(|s| s.1).sum();
     let mut done = 0.0;
-    for (offset, duration) in spans {
+    for (i, &(offset, duration)) in spans.iter().enumerate() {
         let mut text = String::new();
         let mut heard = None;
         if duration >= MIN_OVER_SEC {
-            let from = (((offset - PAD_SEC).max(0.0)) * SAMPLE_RATE as f64).round() as usize;
-            let to = (((offset + duration + PAD_SEC) * SAMPLE_RATE as f64).round() as usize).min(audio.len());
-            if to > from {
+            let before = if i == 0 { PAD_SEC } else { 0.0 };
+            let after = if i + 1 == spans.len() { PAD_SEC } else { PAD_BEFORE_BEEP_SEC };
+            let from = (((offset - before).max(0.0)) * SAMPLE_RATE as f64).round() as usize;
+            let to = (((offset + duration + after) * SAMPLE_RATE as f64).round() as usize).min(audio.len());
+            if to > from && (duration > SHORT_OVER_SEC || has_voice(&audio[from..to])) {
                 match r.recognize(&audio[from..to], language) {
                     Ok((s, l)) => {
                         text = s;
@@ -321,6 +330,14 @@ pub fn transcribe_with(r: &mut dyn Recognizer, mp3: &Path, overs: &[Over], model
         progress(if speech > 0.0 { done / speech } else { 1.0 });
     }
     t
+}
+
+/// Whether at least 0.2 s of `audio` is as loud as speech. Recordings are evened
+/// out to about -20 dB; a carrier with nobody talking is around -48 dB.
+fn has_voice(audio: &[f32]) -> bool {
+    let frame = SAMPLE_RATE as usize / 20;
+    let loud = audio.chunks_exact(frame).filter(|c| c.iter().map(|v| v * v).sum::<f32>() / frame as f32 > 2.5e-4).count(); // -36 dB
+    loud >= 4
 }
 
 /// Whether the station wants this recording transcribed.
@@ -363,15 +380,28 @@ pub fn in_script(text: &str, language: &str) -> bool {
     letters.is_empty() || letters.iter().filter(|c| range.contains(c)).count() * 2 > letters.len()
 }
 
+/// On Auto: the likeliest of the languages the app offers. Whisper knows 99,
+/// and takes some Gujarati for Thai. Urdu counts as Hindi: in Indian ham nets it
+/// is nearly always that.
+fn pick_language(prob: impl Fn(&str) -> f32) -> &'static str {
+    let hi = prob("hi") + prob("ur");
+    let (en, gu) = (prob("en"), prob("gu"));
+    if en >= hi && en >= gu {
+        "en"
+    } else if hi >= gu {
+        "hi"
+    } else {
+        "gu"
+    }
+}
+
 /// On Auto: the language to redo an over in when the first try came out in
-/// the wrong script. Urdu is taken as Hindi: in Indian ham nets it is nearly
-/// always Hindi written in the wrong script.
+/// the wrong script.
 pub fn redo_as(asked: &str, heard: &str, text: &str) -> Option<&'static str> {
     if asked != "auto" {
         return None;
     }
     match heard {
-        "ur" => Some("hi"),
         "hi" if !in_script(text, "hi") => Some("hi"),
         "gu" if !in_script(text, "gu") => Some("gu"),
         _ => None,
@@ -422,19 +452,27 @@ impl Whisper {
 
 impl Recognizer for Whisper {
     fn recognize(&mut self, audio: &[f32], language: &str) -> Result<(String, Option<String>), String> {
-        let (text, heard) = self.run(audio, language)?;
-        match redo_as(language, &heard, &text) {
-            Some(again) => {
-                let (text, _) = self.run(audio, again)?;
-                Ok((text, Some(again.to_string())))
-            }
-            None => Ok((text, Some(heard))),
+        if language != "auto" {
+            return Ok((self.run(audio, language, prompt_for(language))?, Some(language.to_string())));
+        }
+        let heard = self.detect(audio)?;
+        let text = self.run(audio, heard, None)?;
+        match redo_as(language, heard, &text) {
+            Some(again) => Ok((self.run(audio, again, prompt_for(again))?, Some(again.to_string()))),
+            None => Ok((text, Some(heard.to_string()))),
         }
     }
 }
 
 impl Whisper {
-    fn run(&mut self, audio: &[f32], language: &str) -> Result<(String, String), String> {
+    fn detect(&mut self, audio: &[f32]) -> Result<&'static str, String> {
+        let threads = self.threads as usize;
+        self.state.pcm_to_mel(audio, threads).map_err(|e| e.to_string())?;
+        let (_, probs) = self.state.lang_detect(0, threads).map_err(|e| e.to_string())?;
+        Ok(pick_language(|l| whisper_rs::get_lang_id(l).and_then(|i| probs.get(i as usize)).copied().unwrap_or(0.0)))
+    }
+
+    fn run(&mut self, audio: &[f32], language: &str, prompt: Option<&str>) -> Result<String, String> {
         // Whisper works on 30 s windows and gets unreliable on very short input
         let mut padded;
         let audio = if audio.len() < SAMPLE_RATE as usize {
@@ -448,7 +486,7 @@ impl Whisper {
         p.set_n_threads(self.threads);
         p.set_language(Some(language));
         p.set_no_context(true);
-        if let Some(prompt) = prompt_for(language) {
+        if let Some(prompt) = prompt {
             p.set_initial_prompt(prompt);
         }
         p.set_suppress_blank(true);
@@ -469,8 +507,7 @@ impl Whisper {
                 words.push(s.to_string());
             }
         }
-        let heard = whisper_rs::get_lang_str(self.state.full_lang_id_from_state()).unwrap_or(language).to_string();
-        Ok((words.join(" "), heard))
+        Ok(words.join(" "))
     }
 }
 
@@ -667,8 +704,8 @@ mod tests {
         let t = transcribe(&mut fake, &path, &overs, "ggml-tiny.bin", "gu", false);
         assert_eq!(t.error, None);
         assert_eq!(t.overs.len(), 2);
-        assert_eq!(fake.0, vec![(0.7 * 16000.0) as usize], "0.5 s + 0.2 s padding after; none before the start");
-        assert_eq!(t.overs[0].text, "gu 11200");
+        assert_eq!(fake.0, vec![(0.6 * 16000.0) as usize], "0.5 s + 0.1 s after it, clear of the beep; none before the start");
+        assert_eq!(t.overs[0].text, "gu 9600");
         assert_eq!(t.overs[0].language.as_deref(), Some("gu"));
         assert_eq!(t.overs[1], OverText { offset_sec: 0.6, duration_sec: 0.2, text: String::new(), language: None });
         assert_eq!((t.model.as_str(), t.language.as_str()), ("ggml-tiny.bin", "gu"));
@@ -683,6 +720,15 @@ mod tests {
         assert_eq!(whole.overs.len(), 1, "no segment log: the whole file is one over");
         let bad = transcribe(&mut Fake(vec![]), Path::new("missing.mp3"), &overs, "m", "en", false);
         assert!(bad.error.is_some() && bad.overs.is_empty());
+    }
+
+    #[test]
+    fn a_silent_key_up_has_no_voice() {
+        let tone = |sec: f32, amp: f32| (0..(sec * 16000.0) as usize).map(move |i| amp * (i as f32 * 0.3).sin());
+        assert!(!has_voice(&tone(0.8, 0.005).collect::<Vec<_>>()), "a bare carrier, about -49 dB");
+        assert!(!has_voice(&tone(0.6, 0.005).chain(tone(0.05, 0.1)).collect::<Vec<_>>()), "with the click of the key");
+        assert!(has_voice(&tone(0.3, 0.005).chain(tone(0.3, 0.1)).collect::<Vec<_>>()), "a short word");
+        assert!(!has_voice(&[]));
     }
 
     fn rec(path: &str, freq: &str, net: Option<&str>, start: f64) -> Recording {
@@ -738,7 +784,11 @@ mod tests {
         assert!(in_script("VU22PR नमस्ते आज का मौसम बहुत अच्छा", "hi"), "a callsign in Latin letters is fine");
         assert!(in_script("anything", "en"));
 
-        assert_eq!(redo_as("auto", "ur", "نمسٹے"), Some("hi"));
+        let heard = |probs: &'static [(&str, f32)]| pick_language(move |l| probs.iter().find(|p| p.0 == l).map_or(0.0, |p| p.1));
+        assert_eq!(heard(&[("en", 0.9), ("hi", 0.1)]), "en");
+        assert_eq!(heard(&[("th", 0.7), ("hi", 0.1), ("en", 0.05)]), "hi", "only languages the app offers");
+        assert_eq!(heard(&[("ur", 0.5), ("en", 0.3), ("hi", 0.1)]), "hi", "Urdu counts as Hindi");
+        assert_eq!(heard(&[("gu", 0.5), ("hi", 0.4)]), "gu");
         assert_eq!(redo_as("auto", "hi", "Namaste sabhi"), Some("hi"));
         assert_eq!(redo_as("auto", "hi", "नमस्ते"), None);
         assert_eq!(redo_as("auto", "gu", "Kem cho"), Some("gu"));

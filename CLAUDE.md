@@ -184,7 +184,9 @@ reason. Test fixtures don't matter.
   supervisor takes the newest recording from the last 7 days that's wanted
   (`settings.transcribe_nets` for nets, `Frequency.transcribe` otherwise) and
   has no `<stem>.transcript.json`, and runs Whisper on each over separately
-  (from the segment log, 0.2 s padding, overs under 0.4 s skipped) so silence
+  (from the segment log, 0.2 s padding but kept clear of the beep between overs,
+  which Whisper hears as "Thank you."; overs under 0.4 s, and under 1.5 s with no
+  voice in them, skipped) so silence
   can't make it invent text. mp3s are 8 kHz (engine MP3_RATE); `to_16k`
   doubles them with a windowed-sinc half-band filter. Uses half the cores
   (max 4) to leave the engine room. `recordings::companions` deletes the
@@ -230,9 +232,10 @@ reason. Test fixtures don't matter.
   `transcribe::language_for` picks the net's (matched by `safe_name` folder),
   else the frequency's, else Settings. Hindi and Gujarati get an initial
   prompt in their own script (`prompt_for`): without it Whisper wrote the
-  Hindi sample in Urdu script (Base) or Latin letters (tiny). On Auto, an over
-  heard as Urdu, or as Hindi/Gujarati in the wrong script, is redone in that
-  language with its prompt (`redo_as`; about twice the time, only then). Each
+  Hindi sample in Urdu script (Base) or Latin letters (tiny). On Auto,
+  `pick_language` takes the likeliest of English, Hindi (Urdu counts as Hindi)
+  and Gujarati, never another language. An over that comes out as Hindi/Gujarati
+  in the wrong script is redone in that language with its prompt (`redo_as`; about twice the time, only then). Each
   over stores the language heard (`OverText.language`), used as `lang=` in
   the UI.
 - Help (2026-12-22): `#/help` (the ? in the header), offline, from `HELP` in
