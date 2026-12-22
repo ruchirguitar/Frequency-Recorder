@@ -20,6 +20,8 @@ const ICON = {
 };
 
 let station = null;
+/** The setup as the app last sent it, and its version: what a change made here is compared with. */
+let stationBase = null, stationRev = "";
 /** Who this page is: the app's own window, or another device on the network (remote.rs). */
 let client = { remote: false, read_only: false };
 let ctcssTones = [];
@@ -39,7 +41,7 @@ async function api(path, opts = {}) {
   const res = await fetch(path, init);
   if (res.status === 401 && client.remote) { location.href = "/login"; throw new Error("Signed out"); }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `${res.status} ${res.statusText}`), { status: res.status, data });
   return data;
 }
 
@@ -101,19 +103,108 @@ function toast(msg, isError = false) {
   toastTimer = setTimeout(() => el.remove(), isError ? 6000 : 2500);
 }
 
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Puts what changed from `base` to `mine` into `theirs`. Where both changed the same thing, mine wins. */
+function merge(base, mine, theirs) {
+  if (same(base, mine)) return theirs;
+  if (same(base, theirs)) return mine;
+  const lists = [base, mine, theirs].every(Array.isArray);
+  if (lists && [...base, ...mine, ...theirs].every((x) => x && typeof x === "object" && "id" in x)) {
+    const find = (list, id) => (id ? list.find((x) => x.id === id) : undefined);
+    const out = [];
+    for (const t of theirs) {
+      const b = find(base, t.id), m = find(mine, t.id);
+      if (m) out.push(merge(b || {}, m, t));
+      else if (!b || !same(b, t)) out.push(t); // added there, or changed there and deleted here
+    }
+    for (const m of mine) {
+      if (find(theirs, m.id)) continue;
+      const b = find(base, m.id);
+      if (!b || !same(b, m)) out.push(m); // added here, or changed here and deleted there
+    }
+    return out;
+  }
+  const isObj = (x) => x && typeof x === "object" && !Array.isArray(x);
+  if (![base, mine, theirs].every(isObj)) return mine;
+  const out = {};
+  for (const k of new Set([...Object.keys(theirs), ...Object.keys(mine)])) out[k] = merge(base[k], mine[k], theirs[k]);
+  return out;
+}
+
+function adoptStation(res) {
+  station = res.station;
+  stationBase = clone(station);
+  stationRev = res.rev;
+}
+
+let savesUnderWay = 0;
+
 async function saveStation(next, okMsg = "Saved") {
+  // what `next` was made from; stationBase may move on while this waits
+  let base = stationBase, rev = stationRev;
+  savesUnderWay++;
   try {
-    const res = await api("/api/station", { method: "PUT", body: next });
-    station = res.station;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        adoptStation(await api(`/api/station?rev=${rev}`, { method: "PUT", body: next }));
+        break;
+      } catch (e) {
+        // another device saved first: put this change into its version
+        if (e.status !== 409 || attempt === 5) throw e;
+        next = merge(base, next, e.data.station);
+        base = e.data.station;
+        rev = e.data.rev;
+      }
+    }
+    viewTouched = false;
     if (okMsg) toast(okMsg);
-    pollStatus();
     return true;
   } catch (e) {
     toast(e.message, true);
     return false;
+  } finally {
+    savesUnderWay--;
+    pollStatus();
   }
 }
-const clone = (o) => JSON.parse(JSON.stringify(o));
+
+// ---------- changes made on another device ----------
+
+/** Something was typed or switched on this page and not saved yet. */
+let viewTouched = false;
+let pointerIsDown = false;
+document.addEventListener("pointerdown", () => { pointerIsDown = true; }, true);
+for (const ev of ["pointerup", "pointercancel"]) window.addEventListener(ev, () => { pointerIsDown = false; }, true);
+window.addEventListener("blur", () => { pointerIsDown = false; });
+for (const ev of ["input", "click"]) {
+  $("#main").addEventListener(ev, (e) => { if (ev === "input" || e.target.closest("button")) viewTouched = true; }, true);
+}
+
+let fetchingStation = false;
+
+/** Takes the setup saved on another device and shows it, without losing what's being typed here. */
+async function followStation() {
+  if (!status.station_rev || status.station_rev === stationRev || savesUnderWay || fetchingStation || pointerIsDown) return;
+  fetchingStation = true;
+  try {
+    const res = await api("/api/station"), base = stationBase;
+    if (savesUnderWay || res.rev === stationRev) return;
+    const mine = station; // may hold a squelch change that is about to be saved
+    adoptStation(res);
+    station = merge(base, mine, clone(res.station));
+    applyTheme();
+    const editing = ["frequency", "net", "nets", "settings"].includes(route.name);
+    if (route.name === "monitor" || (editing && !viewTouched)) {
+      const top = $("#main").scrollTop;
+      render();
+      $("#main").scrollTop = top;
+    }
+  } catch { /* the next poll tries again */ } finally {
+    fetchingStation = false;
+  }
+}
 
 // ---------- routing ----------
 
@@ -127,6 +218,7 @@ function parseRoute() {
 
 function render() {
   parseRoute();
+  viewTouched = false;
   stopEditorTimers();
   $$(".nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === route.name && !(route.name === "frequency" && route.arg !== "new")));
   const main = $("#main");
@@ -189,6 +281,7 @@ async function pollStatus() {
   updateChrome();
   if (route.name === "monitor") updateMonitorLive();
   if (route.name === "nets") updateNetsLive();
+  followStation();
 }
 
 async function loadRecent(force = false) {
@@ -967,6 +1060,7 @@ function setupWaterfall() {
   wf.timer = setInterval(wfPoll, 150);
   wfShowLevels();
   if (wf.meta) wfRedraw();
+  wfShowWhen(); // it may still be paused
   wfPoll();
   const box = $("#wf"), cursor = $("#wf-cursor"), readout = $("#wf-readout"), trace = $("#wf-trace");
 
@@ -1415,6 +1509,7 @@ const HELP = [
       <li>Open the address Settings shows (like <code>http://192.168.1.20:5055</code>) on the phone, on the same Wi-Fi.</li>
       <li>If Windows asks about the firewall, allow <b>Private networks</b>.</li>
     </ol>
+    <p>A change made on one device, such as a new frequency, shows on the others within a couple of seconds.</p>
     <p>This is for your own network only. Don't open it to the internet.</p>`],
   ["problems", "When something's wrong", `
     <dl>
@@ -2159,7 +2254,7 @@ const actions = {
   },
   async "setting-switch"(el) {
     const next = clone(station);
-    next.settings[el.dataset.key] = !next.settings[el.dataset.key];
+    next.settings[el.dataset.key] = el.getAttribute("aria-checked") !== "true";
     if (await saveStation(next)) el.setAttribute("aria-checked", next.settings[el.dataset.key]);
   },
   async "remote-password"() {
@@ -2325,7 +2420,7 @@ $("#btn-signout").addEventListener("click", async () => {
 (async function init() {
   try {
     const res = await api("/api/station");
-    station = res.station;
+    adoptStation(res);
     ctcssTones = res.ctcss_tones;
     info = res;
     client = res.client || client;

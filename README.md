@@ -124,6 +124,8 @@ other copy of the app first.
   2. Settings shows the address to open, such as `http://192.168.1.20:5055`.
   3. If Windows asks about the firewall, allow **Private networks**.
 
+  A change made on one device shows on the others within a couple of seconds.
+
   This works on your own network only. It isn't meant to be opened to the
   internet.
 - **Closing the window** keeps it recording in the tray when "Keep recording
