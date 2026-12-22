@@ -55,7 +55,10 @@ frequencies. Some parts haven't been tried by hand yet (see
 - **Transcription.** Turns nets, and any frequency you choose, into text on
   this PC with Whisper (nothing is sent anywhere). English, Gujarati and
   Hindi, or Auto to detect each over's language. The text appears under
-  each recording; click a time to hear that over.
+  each recording; click a time to hear that over. Download a model in
+  Settings → Transcription: Large v3 Turbo (574 MB) is the one for Gujarati
+  and Hindi; Base (60 MB) is quick but only good for English. Downloads
+  carry on where they stopped if the connection drops.
 - **Search.** Find who said what: search the transcripts for a callsign, a
   name or a word, in English, Gujarati or Hindi, and click a result to hear
   that over.

@@ -160,6 +160,20 @@ reason. Test fixtures don't matter.
   optimises for the CI machine's CPU and would crash on older PCs;
   `cpu_supported()` refuses to load on CPUs without AVX2/FMA/F16C. Real-model
   test: `WHISPER_TEST_MODEL=… WHISPER_TEST_AUDIO=… cargo test -- --ignored`.
+- Model download (2026-12-21, `models.rs`): Settings lists `CATALOG` (Base,
+  Small, Large v3 Turbo from huggingface.co/ggerganov/whisper.cpp, with sizes
+  and SHA-256 from the repo's file list) plus any other `.bin` in the models
+  folder. `Downloads` fetches on its own thread with ureq (native-tls:
+  SChannel on Windows, so no extra build tools; ureq's default TLS provider is
+  rustls even with only native-tls on, so `Web` sets it explicitly) into
+  `<file>.part`, resumes with a Range request after a drop (retries 10 times,
+  2-60 s apart, then "failed" keeping the part), checks the SHA-256 and only
+  then renames. Refuses to start without the space. Endpoints:
+  `POST /api/transcription/download {file}` (catalog only),
+  `.../download/cancel`, `DELETE /api/transcription/models/:file` (only files
+  `installed_models` lists). A finished download becomes the model in use if
+  none was chosen. Checked against the real server: cancel at 2.8 MB, resumed
+  from 2,822,413 bytes, finished, checksum matched.
 - Transcript search (2026-12-22, `search.rs`): `GET /api/search?q=` scans the
   `.transcript.json` files (no index: transcripts only cover a week) and
   returns overs whose text has every query word as a substring, newest
