@@ -73,18 +73,9 @@ pub fn write(mp3: &Path, t: &Transcript) -> std::io::Result<()> {
 pub fn decode_mp3(path: &Path) -> Result<(Vec<f32>, u32), String> {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::errors::Error;
-    use symphonia::core::formats::probe::Hint;
-    use symphonia::core::formats::{FormatOptions, TrackType};
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::formats::TrackType;
 
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    hint.with_extension("mp3");
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|e| format!("not an mp3 the app can read: {e}"))?;
+    let mut format = open_mp3(path)?;
     let track = format.default_track(TrackType::Audio).ok_or("no audio in the file")?;
     let track_id = track.id;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio in the file")?;
@@ -122,6 +113,39 @@ pub fn decode_mp3(path: &Path) -> Result<(Vec<f32>, u32), String> {
         return Err("no audio in the file".into());
     }
     Ok((mono, rate))
+}
+
+fn open_mp3(path: &Path) -> Result<Box<dyn symphonia::core::formats::FormatReader>, String> {
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("mp3");
+    symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| format!("not an mp3 the app can read: {e}"))
+}
+
+/// How long an mp3 plays, in seconds, counted from its frames without decoding
+/// them. None when there's no audio in it.
+pub fn mp3_seconds(path: &Path) -> Option<f64> {
+    use symphonia::core::formats::TrackType;
+
+    let mut format = open_mp3(path).ok()?;
+    let track = format.default_track(TrackType::Audio)?;
+    let (id, base) = (track.id, track.time_base?);
+    let mut ticks = 0;
+    // an error here is the cut-off end of the file
+    while let Ok(Some(packet)) = format.next_packet() {
+        if packet.track_id == id {
+            ticks += packet.dur.get();
+        }
+    }
+    (ticks > 0).then(|| ticks as f64 * base.numer.get() as f64 / base.denom.get() as f64)
 }
 
 /// Resamples mono audio to 16 kHz. 8 kHz (the engine's mp3 rate) doubles

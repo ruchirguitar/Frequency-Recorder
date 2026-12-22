@@ -119,10 +119,42 @@ pub fn recover_unfinished(base: &Path) -> usize {
             if log_tmp.is_file() && !log.exists() {
                 let _ = std::fs::rename(&log_tmp, &log);
             }
+            complete_log(base, &mp3, &log);
             recovered += 1;
         }
     }
     recovered
+}
+
+/// The engine logs an over when it ends, so the one that was cut off is missing
+/// and the recording looks shorter than it is. Adds it, from the end of the last
+/// logged over to the end of the audio.
+fn complete_log(base: &Path, mp3: &Path, log: &Path) {
+    let Some(length) = crate::transcribe::mp3_seconds(mp3) else { return };
+    let mut text = std::fs::read_to_string(log).unwrap_or_default();
+    let (overs, freq_hz) = read_segments(&text);
+    let logged = overs.last().map_or(0.0, |o| o.offset_sec + o.duration_sec);
+    // the encoder's padding and the beep between overs are less than this
+    if length - logged < 1.0 {
+        return;
+    }
+    // the file was last written when its last audio was
+    let Some(written) = std::fs::metadata(mp3).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()) else { return };
+    let after = overs.last().map_or(0.0, |o| o.start_unix + o.duration_sec);
+    let start = (written.as_secs_f64() - (length - logged)).max(after);
+    let hz = freq_hz.or_else(|| {
+        // outside nets the folder is the frequency
+        let rel = relative(base, mp3);
+        rel.split('/').next()?.parse::<f64>().ok().map(|mhz| (mhz * 1e6).round() as i64)
+    });
+    if text.is_empty() {
+        text.push_str("start_sec\tend_sec\tstart_unix\tstart_utc\tfrequency_hz\n");
+    } else if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let utc = chrono::DateTime::from_timestamp_millis((start * 1000.0) as i64).map(|t| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()).unwrap_or_default();
+    text.push_str(&format!("{logged:.3}\t{length:.3}\t{start:.3}\t{utc}\t{}\n", hz.map(|h| h.to_string()).unwrap_or_default()));
+    let _ = std::fs::write(log, text);
 }
 
 fn relative(base: &Path, path: &Path) -> String {
@@ -447,6 +479,52 @@ mod tests {
         assert_eq!(retention_preview(base, 90, SystemTime::now()), RetentionPreview { recordings: 0, bytes: 0 });
         assert_eq!(retention_preview(base, 0, later), RetentionPreview { recordings: 0, bytes: 0 }, "0 days keeps everything");
         assert!(day.join("145.400_20261112_070201.mp3").exists(), "a preview deletes nothing");
+    }
+
+    #[test]
+    fn a_cut_off_recording_gets_its_real_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let tone = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone_8k.mp3")).unwrap();
+        let day = base.join("145.400/2026/11/12");
+        let net = base.join("Nets/Morning net/2026/11/12");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::create_dir_all(&net).unwrap();
+        let ended = 1_794_431_100.0;
+        // a few seconds of audio, last written at `ended`
+        let cut_off = |tmp: PathBuf| {
+            std::fs::write(&tmp, tone.repeat(5)).unwrap();
+            let f = std::fs::File::options().write(true).open(&tmp).unwrap();
+            f.set_modified(UNIX_EPOCH + Duration::from_secs_f64(ended)).unwrap();
+        };
+        let head = "start_sec\tend_sec\tstart_unix\tstart_utc\tfrequency_hz\n";
+        // the over in progress isn't logged; the last line may be cut off too
+        cut_off(net.join("Morning net_20261112_070012.mp3.tmp"));
+        write(&net.join("Morning net_20261112_070012.segments.tsv.tmp"), &format!("{head}0.000\t0.375\t1794431000.000\t2026-11-11T21:03:20.000Z\t145200000\n0.4"));
+        // cut off in the first over: there's no log at all
+        cut_off(day.join("145.400_20261112_080000.mp3.tmp"));
+
+        assert_eq!(recover_unfinished(base), 2);
+        let recs = scan(base);
+        let find = |net: bool| recs.iter().find(|r| r.net.is_some() == net).unwrap();
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 0.15, "{a} is not about {b}");
+        let (audio, rate) = crate::transcribe::decode_mp3(&base.join(&find(false).path)).unwrap();
+        let length = audio.len() as f64 / rate as f64;
+        assert!(length > 5.0);
+
+        let n = find(true);
+        assert_eq!((n.overs.len(), n.freq.as_str()), (2, "145.200"));
+        near(n.duration_sec.unwrap(), length);
+        assert_eq!(n.overs[1].offset_sec, 0.375);
+        near(n.overs[1].start_unix + n.overs[1].duration_sec, ended);
+        assert_eq!(n.start_unix, 1_794_431_000.0);
+
+        let f = find(false);
+        assert_eq!(f.overs.len(), 1);
+        near(f.duration_sec.unwrap(), length);
+        near(f.start_unix, ended - length);
+        let log = std::fs::read_to_string(day.join("145.400_20261112_080000.segments.tsv")).unwrap();
+        assert!(log.starts_with(head) && log.trim_end().ends_with("Z\t145400000"), "{log}");
     }
 
     #[test]
