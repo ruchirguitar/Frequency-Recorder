@@ -319,7 +319,9 @@ async fn activity_counts_overs_per_frequency() {
     let a = freqs.iter().find(|x| x["freq"] == "145.400").unwrap();
     assert_eq!((a["today"].as_u64(), a["week"].as_u64()), (Some(2), Some(2)));
     assert_eq!(a["daily"].as_array().unwrap().len(), 14);
-    assert_eq!(a["last_heard_unix"].as_f64(), Some(t + 5.0));
+    // serde_json's default float parsing can be off in the last bit, so compare to the millisecond
+    let heard = a["last_heard_unix"].as_f64().unwrap();
+    assert!((heard - (t + 5.0)).abs() < 1e-3, "{heard} vs {}", t + 5.0);
     assert_eq!(call(&f.app, "GET", "/api/activity?utc_offset_min=9999", None).await.0, StatusCode::BAD_REQUEST);
 }
 
