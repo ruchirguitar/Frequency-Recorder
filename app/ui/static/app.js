@@ -1061,7 +1061,7 @@ const HELP = [
       <li>The text appears under each recording. Click a time to hear that over.</li>
     </ol>
     <p><b>Search</b> what was said with the box on <a href="#/recordings">Recordings</a>: a callsign, a name or a word, in any of the three languages. Every word must be there; part of a word is enough ("vu2" finds VU22PR). Click a result to hear that over.</p>
-    <p>It works through the last 7 days, newest first, in the background, and uses at most half the PC's cores so recording isn't disturbed. Callsigns and names often come out wrong; listen when it matters.</p>`],
+    <p>It works through the last 7 days, newest first, in the background, and uses at most half the PC's cores so recording isn't disturbed. Callsigns and names often come out wrong; listen when it matters. If weak stations come out badly, try <i>Settings → Clean up hiss first</i>.</p>`],
   ["phones", "Phones and other devices", `
     <ol>
       <li>In <a href="#/settings">Settings → Other devices on your network</a>, set a password and turn the switch on. <i>Watch and listen only</i> stops other devices from changing anything.</li>
@@ -1571,6 +1571,7 @@ function viewSettings(main) {
     <section class="panel" aria-label="Transcription"><div class="panel-head"><h2>Transcription</h2><span class="muted">Turns speech into text, on this PC, with Whisper</span></div><div class="panel-body" style="padding-top:4px">
       ${switchRow("transcription", "Transcribe recordings", "Runs in the background after each recording finishes. Uses about half the processor while it works.", s.transcription)}
       ${switchRow("transcribe_nets", "Transcribe nets", "Every net recording. Other frequencies have their own switch in their settings.", s.transcribe_nets)}
+      ${switchRow("transcribe_denoise", "Clean up hiss first", "Try it if weak stations come out badly. In testing it made little difference, and it sometimes changes a word. Recordings themselves are never changed.", s.transcribe_denoise)}
       <div class="form-grid">
         <div class="field"><label for="s-tx-lang">Language</label>
           <select id="s-tx-lang" data-setting="transcribe_language">${opt(["auto", "en", "gu", "hi"], s.transcribe_language || "auto", (v) => TX_LANGS[v])}</select>

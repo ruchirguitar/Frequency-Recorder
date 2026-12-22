@@ -59,7 +59,9 @@ frequencies. Some parts haven't been tried by hand yet (see
   each recording; click a time to hear that over. Download a model in
   Settings → Transcription: Large v3 Turbo (574 MB) is the one for Gujarati
   and Hindi; Base (60 MB) is quick but only good for English. Downloads
-  carry on where they stopped if the connection drops.
+  carry on where they stopped if the connection drops. An optional hiss
+  clean-up runs before Whisper; it's off by default because it made little
+  difference in testing.
 - **Search.** Find who said what: search the transcripts for a callsign, a
   name or a word, in English, Gujarati or Hindi, and click a result to hear
   that over.

@@ -42,6 +42,9 @@ pub struct Transcript {
     /// Model file name, so a better model can redo old transcripts later.
     pub model: String,
     pub language: String,
+    /// Whether the audio was denoised before Whisper heard it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub denoised: bool,
     pub overs: Vec<OverText>,
     /// Set when the file couldn't be read; the recording is not retried.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -172,6 +175,78 @@ fn upsample_2x(x: &[f32]) -> Vec<f32> {
     out
 }
 
+/// Windowed-sinc interpolation by a whole factor (16 taps a side, Blackman).
+fn interpolate(x: &[f32], factor: usize) -> Vec<f32> {
+    const HALF: isize = 16;
+    let at = |i: isize| -> f32 { if i < 0 || i as usize >= x.len() { 0.0 } else { x[i as usize] } };
+    let mut out = Vec::with_capacity(x.len() * factor);
+    for j in 0..x.len() * factor {
+        let t = j as f64 / factor as f64;
+        let base = t.floor() as isize;
+        if j % factor == 0 {
+            out.push(x[base as usize]);
+            continue;
+        }
+        let mut acc = 0.0f64;
+        let mut norm = 0.0f64;
+        for i in (base - HALF + 1)..=(base + HALF) {
+            let d = t - i as f64;
+            let h = sinc(d) * blackman(d, HALF as f64);
+            acc += h * at(i) as f64;
+            norm += h;
+        }
+        out.push((acc / norm) as f32);
+    }
+    out
+}
+
+/// Low-pass at the new Nyquist frequency, then keep every `factor`th sample.
+fn decimate(x: &[f32], factor: usize) -> Vec<f32> {
+    let half = 8 * factor as isize;
+    let taps: Vec<f64> = (-half..=half).map(|k| sinc(k as f64 / factor as f64) * blackman(k as f64, half as f64 + 1.0)).collect();
+    let sum: f64 = taps.iter().sum();
+    let at = |i: isize| -> f32 { if i < 0 || i as usize >= x.len() { 0.0 } else { x[i as usize] } };
+    (0..x.len() / factor)
+        .map(|m| {
+            let c = (m * factor) as isize;
+            (taps.iter().enumerate().map(|(k, h)| h * at(c + k as isize - half) as f64).sum::<f64>() / sum) as f32
+        })
+        .collect()
+}
+
+fn sinc(x: f64) -> f64 {
+    if x.abs() < 1e-9 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) }
+}
+
+/// Blackman window over -half..half.
+fn blackman(d: f64, half: f64) -> f64 {
+    if d.abs() >= half {
+        return 0.0;
+    }
+    let n = (d + half) / (2.0 * half);
+    0.42 - 0.5 * (2.0 * std::f64::consts::PI * n).cos() + 0.08 * (4.0 * std::f64::consts::PI * n).cos()
+}
+
+/// Removes steady hiss and noise from 16 kHz speech with RNNoise
+/// (nnnoiseless), which works at 48 kHz on 480-sample frames.
+pub fn denoise(x: &[f32]) -> Vec<f32> {
+    use nnnoiseless::DenoiseState;
+    const F: usize = DenoiseState::FRAME_SIZE;
+    let mut up: Vec<f32> = interpolate(x, 3).into_iter().map(|s| s * 32767.0).collect();
+    let n = up.len();
+    // RNNoise's output lags its input by one frame: feed one more and drop the first
+    up.resize(n.div_ceil(F) * F + F, 0.0);
+    let mut state = DenoiseState::new();
+    let mut out = Vec::with_capacity(up.len());
+    let mut frame = [0.0f32; F];
+    for chunk in up.chunks_exact(F) {
+        state.process_frame(&mut frame, chunk);
+        out.extend_from_slice(&frame);
+    }
+    let cleaned: Vec<f32> = out[F..F + n].iter().map(|s| s / 32767.0).collect();
+    decimate(&cleaned, 3)
+}
+
 // ---------- recognising ----------
 
 /// Turns 16 kHz mono audio into text. Whisper in the app; a fake in tests.
@@ -182,9 +257,10 @@ pub trait Recognizer {
 
 /// Transcribes one recording over by over. A file without a segment log is
 /// one over.
-pub fn transcribe(r: &mut dyn Recognizer, mp3: &Path, overs: &[Over], model: &str, language: &str) -> Transcript {
-    let mut t = Transcript { model: model.into(), language: language.into(), ..Default::default() };
+pub fn transcribe(r: &mut dyn Recognizer, mp3: &Path, overs: &[Over], model: &str, language: &str, clean: bool) -> Transcript {
+    let mut t = Transcript { model: model.into(), language: language.into(), denoised: clean, ..Default::default() };
     let audio = match decode_mp3(mp3) {
+        Ok((x, rate)) if clean => denoise(&to_16k(&x, rate)),
         Ok((x, rate)) => to_16k(&x, rate),
         Err(e) => {
             t.error = Some(e);
@@ -466,7 +542,7 @@ fn worker(app: Arc<crate::AppState>) {
         set(Status { state: "working".into(), current: Some(rec.path.clone()), waiting: todo.len() - 1, ..base.clone() });
         let (model_name, whisper) = loaded.as_mut().unwrap();
         let mp3 = dir.join(&rec.path);
-        let t = transcribe(whisper, &mp3, &rec.overs, model_name, &language_for(&station, rec));
+        let t = transcribe(whisper, &mp3, &rec.overs, model_name, &language_for(&station, rec), st.transcribe_denoise);
         let error = t.error.clone();
         if let Err(e) = write(&mp3, &t) {
             // the folder is read-only or full: wait rather than spin on it
@@ -546,7 +622,7 @@ mod tests {
             Over { start_unix: 0.0, offset_sec: 0.6, duration_sec: 0.2 },
         ];
         let mut fake = Fake(vec![]);
-        let t = transcribe(&mut fake, &path, &overs, "ggml-tiny.bin", "gu");
+        let t = transcribe(&mut fake, &path, &overs, "ggml-tiny.bin", "gu", false);
         assert_eq!(t.error, None);
         assert_eq!(t.overs.len(), 2);
         assert_eq!(fake.0, vec![(0.7 * 16000.0) as usize], "0.5 s + 0.2 s padding after; none before the start");
@@ -555,9 +631,11 @@ mod tests {
         assert_eq!(t.overs[1], OverText { offset_sec: 0.6, duration_sec: 0.2, text: String::new(), language: None });
         assert_eq!((t.model.as_str(), t.language.as_str()), ("ggml-tiny.bin", "gu"));
 
-        let whole = transcribe(&mut Fake(vec![]), &path, &[], "m", "en");
+        let whole = transcribe(&mut Fake(vec![]), &path, &[], "m", "en", false);
+        let cleaned = transcribe(&mut Fake(vec![]), &path, &[], "m", "en", true);
+        assert!(cleaned.denoised && cleaned.overs.len() == 1 && cleaned.error.is_none());
         assert_eq!(whole.overs.len(), 1, "no segment log: the whole file is one over");
-        let bad = transcribe(&mut Fake(vec![]), Path::new("missing.mp3"), &overs, "m", "en");
+        let bad = transcribe(&mut Fake(vec![]), Path::new("missing.mp3"), &overs, "m", "en", false);
         assert!(bad.error.is_some() && bad.overs.is_empty());
     }
 
@@ -625,6 +703,82 @@ mod tests {
         assert_eq!(prompt_for("en"), None);
     }
 
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    /// Repeatable white noise, -1..1 scaled by `level`.
+    fn noise(n: usize, level: f32, seed: u64) -> Vec<f32> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((s >> 33) as f32 / (1u64 << 31) as f32 - 1.0) * level
+            })
+            .collect()
+    }
+
+    #[test]
+    fn interpolate_and_decimate_round_trip_a_tone() {
+        let x = sine(440.0, 16000, 1.0);
+        let up = interpolate(&x, 3);
+        assert_eq!(up.len(), 48000);
+        assert!((crossings(&up) as i32 - 440).abs() <= 1);
+        let back = decimate(&up, 3);
+        assert_eq!(back.len(), 16000);
+        let err = rms(&back[500..15500].iter().zip(&x[500..15500]).map(|(a, b)| a - b).collect::<Vec<_>>());
+        assert!(err < 0.01, "round trip error {err}");
+        // above the new Nyquist frequency is filtered out, not folded back
+        let high = decimate(&sine(20000.0, 48000, 1.0), 3);
+        assert!(rms(&high[100..15900]) < 0.02, "{}", rms(&high[100..15900]));
+    }
+
+    #[test]
+    fn denoise_quietens_hiss_and_keeps_length() {
+        let hiss = noise(32000, 0.1, 7);
+        let out = denoise(&hiss);
+        assert_eq!(out.len(), hiss.len());
+        let before = rms(&hiss[8000..]);
+        let after = rms(&out[8000..]);
+        assert!(after < before / 2.5, "hiss {before} -> {after}: at least 8 dB quieter (measured about 10)");
+    }
+
+    /// Before/after for denoise on speech with added hiss, run by hand:
+    /// WHISPER_TEST_MODEL=ggml-base.bin WHISPER_TEST_AUDIO=speech_8k.mp3 WHISPER_TEST_EXPECT="the words" cargo test denoise_before_after -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn denoise_before_after() {
+        let model = std::env::var("WHISPER_TEST_MODEL").unwrap();
+        let (x, rate) = decode_mp3(Path::new(&std::env::var("WHISPER_TEST_AUDIO").unwrap())).unwrap();
+        let reference = std::env::var("WHISPER_TEST_EXPECT").unwrap();
+        let clean = to_16k(&x, rate);
+        let mut w = Whisper::load(Path::new(&model)).unwrap();
+        println!("SNR dB | words wrong, raw | words wrong, denoised");
+        for snr in [20.0f32, 10.0, 5.0, 0.0] {
+            let speech = rms(&clean);
+            let level = speech / 10f32.powf(snr / 20.0) * 3f32.sqrt(); // uniform noise rms = level / sqrt(3)
+            let noisy: Vec<f32> = clean.iter().zip(noise(clean.len(), level, 11)).map(|(a, b)| a + b).collect();
+            let raw = w.recognize(&noisy, "en").unwrap().0;
+            let den = w.recognize(&denoise(&noisy), "en").unwrap().0;
+            println!("{snr:>6} | {:>3} {raw:?} | {:>3} {den:?}", word_errors(&reference, &raw), word_errors(&reference, &den));
+        }
+    }
+
+    /// Word-level edit distance, ignoring case and punctuation.
+    fn word_errors(reference: &str, heard: &str) -> usize {
+        let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+        let (a, b) = (words(reference), words(heard));
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        for i in 1..=a.len() {
+            let mut cur = vec![i; b.len() + 1];
+            for j in 1..=b.len() {
+                cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + usize::from(a[i - 1] != b[j - 1]));
+            }
+            prev = cur;
+        }
+        prev[b.len()]
+    }
+
     #[test]
     fn noise_markers_are_dropped() {
         for s in ["[BLANK_AUDIO]", "(static)", "[Music]", " *beep* ", "(  )."] {
@@ -639,7 +793,7 @@ mod tests {
     fn transcripts_round_trip_and_list_installed_models() {
         let dir = tempfile::tempdir().unwrap();
         let mp3 = dir.path().join("145.400_20261221_070000.mp3");
-        let t = Transcript { model: "m.bin".into(), language: "hi".into(), overs: vec![OverText { offset_sec: 1.0, duration_sec: 2.0, text: "नमस्ते".into(), language: Some("hi".into()) }], error: None };
+        let t = Transcript { model: "m.bin".into(), language: "hi".into(), denoised: false, overs: vec![OverText { offset_sec: 1.0, duration_sec: 2.0, text: "नमस्ते".into(), language: Some("hi".into()) }], error: None };
         write(&mp3, &t).unwrap();
         assert!(dir.path().join("145.400_20261221_070000.transcript.json").is_file());
         assert_eq!(read(&mp3), Some(t));
@@ -663,7 +817,7 @@ mod tests {
         let lang = std::env::var("WHISPER_TEST_LANG").unwrap_or_else(|_| "en".into());
         let mut w = Whisper::load(Path::new(&model)).unwrap();
         let started = std::time::Instant::now();
-        let t = transcribe(&mut w, Path::new(&audio), &[], "test", &lang);
+        let t = transcribe(&mut w, Path::new(&audio), &[], "test", &lang, std::env::var("WHISPER_TEST_DENOISE").is_ok());
         println!("{:.1} s: {:?}", started.elapsed().as_secs_f64(), t);
         assert!(t.error.is_none());
         for word in expect.split_whitespace() {

@@ -148,6 +148,8 @@ pub struct Settings {
     pub transcribe_model: String,
     /// "auto", "en", "gu" or "hi".
     pub transcribe_language: String,
+    /// Clean up hiss (RNNoise) before Whisper hears it. Recordings are untouched.
+    pub transcribe_denoise: bool,
 }
 
 impl Default for Settings {
@@ -166,6 +168,7 @@ impl Default for Settings {
             transcribe_nets: true,
             transcribe_model: String::new(),
             transcribe_language: "auto".into(),
+            transcribe_denoise: false,
         }
     }
 }

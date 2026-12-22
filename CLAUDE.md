@@ -197,6 +197,15 @@ reason. Test fixtures don't matter.
   and disk, transcription, other devices, problems (the supervisor's own
   messages, quoted), responsible use. Uses the labels on screen word for
   word: when a label or message changes, change Help too.
+- Denoise before Whisper (2026-12-21): `settings.transcribe_denoise` (off by
+  default) runs `transcribe::denoise` on the whole file first: 16 kHz ->
+  48 kHz (`interpolate`, windowed sinc) -> RNNoise (nnnoiseless, pure Rust,
+  480-sample frames, output one frame late so it's realigned) -> low-pass and
+  back to 16 kHz (`decimate`). About 10 dB less white hiss. Measured with
+  `denoise_before_after` (ignored test; Base model, English sample plus white
+  noise): words wrong out of 21, raw vs denoised, 7/6 at 20 dB, 7/8 at 10 dB,
+  9/9 at 5 dB, 10/9 at 0 dB. No clear gain, so it stays off; worth trying
+  on real weak-signal FM recordings. Transcripts record `denoised`.
 - Recordings shows a day summary (overs, time on air, per frequency, nets).
 - Activity (2026-12-21): `activity.rs` counts overs (segment-log starts;
   a clip without a log counts once) per frequency by local day and hour.
