@@ -6,6 +6,7 @@ pub mod activity;
 pub mod libconfig;
 pub mod live;
 pub mod models;
+mod own_page;
 pub mod process;
 pub mod recordings;
 pub mod remote;
@@ -738,13 +739,18 @@ pub fn router(app: Shared) -> Router {
         .with_state(app)
 }
 
+/// The app as this PC sees it: no password, but only for its own page.
+fn local_router(app: Shared) -> Router {
+    router(app).layer(axum::middleware::from_fn(own_page::only))
+}
+
 /// Binds 127.0.0.1 on `port` (0 = any free port) and serves until the process exits.
 /// Returns the port actually bound.
 pub async fn serve(app: Shared, port: u16) -> std::io::Result<u16> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let bound = listener.local_addr()?.port();
     tokio::spawn(async move {
-        let _ = axum::serve(listener, router(app)).await;
+        let _ = axum::serve(listener, local_router(app)).await;
     });
     Ok(bound)
 }

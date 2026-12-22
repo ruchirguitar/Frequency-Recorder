@@ -93,7 +93,7 @@ Installers land in `app\target\release\bundle\nsis\` (`.exe`) and `...\bundle\ms
 
 | Port | Used for |
 |---|---|
-| 5050 (127.0.0.1) | The app's own window (falls back to a free port if taken) |
+| 5050 (127.0.0.1) | The app's own window (falls back to a free port if taken). Answers only its own page on this PC: other websites and other host names are refused |
 | 5055 (all interfaces) | Other devices on the network, only while that's switched on in Settings |
 | 17299 (UDP, 127.0.0.1) | Waterfall lines from the engine |
 | 17300 + n (UDP, 127.0.0.1) | Live audio of frequency n from the engine |

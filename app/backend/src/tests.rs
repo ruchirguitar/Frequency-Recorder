@@ -42,6 +42,49 @@ async fn call_json(app: &Shared, method: &str, uri: &str, body: Option<Value>) -
     (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
+#[tokio::test]
+async fn other_websites_cannot_use_the_local_page() {
+    let f = fixture();
+    let get = |uri: &'static str, method: &'static str, headers: &'static [(&'static str, &'static str)]| {
+        let app = f.app.clone();
+        async move {
+            let mut req = Request::builder().method(method).uri(uri);
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            local_router(app).oneshot(req.body(Body::empty()).unwrap()).await.unwrap()
+        }
+    };
+    const PC: (&str, &str) = ("host", "127.0.0.1:5050");
+    let cancel = "/api/transcription/download/cancel";
+
+    // the app's own page, the address typed by hand, and a link to the page
+    for (uri, method, headers) in [
+        ("/", "GET", &[PC][..]),
+        ("/", "GET", &[PC, ("sec-fetch-site", "cross-site")]),
+        ("/api/station", "GET", &[("host", "localhost:5050"), ("sec-fetch-site", "same-origin")]),
+        ("/api/station", "GET", &[PC, ("sec-fetch-site", "none")]),
+        (cancel, "POST", &[PC, ("origin", "http://127.0.0.1:5050"), ("sec-fetch-site", "same-origin")]),
+    ] {
+        let res = get(uri, method, headers).await;
+        assert_eq!(res.status(), StatusCode::OK, "{method} {uri} {headers:?}");
+        assert_eq!(res.headers()["x-frame-options"], "DENY");
+    }
+
+    // another name pointed at this PC, another site, another program's page on this PC
+    for (uri, method, headers) in [
+        ("/", "GET", &[("host", "evil.example:5050")][..]),
+        ("/api/station", "GET", &[("host", "evil.example:5050"), ("origin", "http://evil.example:5050"), ("sec-fetch-site", "same-origin")]),
+        ("/api/station", "GET", &[]),
+        (cancel, "POST", &[PC, ("origin", "https://evil.example")]),
+        (cancel, "POST", &[PC, ("origin", "null")]),
+        (cancel, "POST", &[PC, ("origin", "http://127.0.0.1:8080"), ("sec-fetch-site", "same-site")]),
+        ("/audio/145.400/x.mp3", "GET", &[PC, ("sec-fetch-site", "cross-site")]),
+    ] {
+        assert_eq!(get(uri, method, headers).await.status(), StatusCode::FORBIDDEN, "{method} {uri} {headers:?}");
+    }
+}
+
 fn two_repeaters() -> Value {
     json!({
         "frequencies": [

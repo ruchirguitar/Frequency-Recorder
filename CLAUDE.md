@@ -42,6 +42,11 @@ A Windows desktop app for RTLSDR-Airband aimed at recording ham nets.
   - `process.rs`, `libconfig.rs` (parser, used to check generated configs;
     tests round-trip `engine/config/*.conf`), `system.rs` (disk space,
     Explorer, folder picker via `rfd`, start with Windows via `auto-launch`).
+  - `own_page.rs`: the 127.0.0.1 listener has no password, so it refuses
+    requests that aren't addressed to 127.0.0.1 or localhost (DNS rebinding) or
+    that another site's page sent (`Origin`, `Sec-Fetch-Site`), and can't be
+    framed. A proxy in front of it that keeps its own host name is refused
+    too: use port 5055.
   - `remote.rs`: access from other devices on the network (password,
     sessions, the second listener on port 5055).
 - `README.md` is for users (features, install, troubleshooting);
