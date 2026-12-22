@@ -54,7 +54,7 @@ pub fn read(mp3: &Path) -> Option<Transcript> {
     serde_json::from_str(&std::fs::read_to_string(transcript_path(mp3)).ok()?).ok()
 }
 
-fn write(mp3: &Path, t: &Transcript) -> std::io::Result<()> {
+pub fn write(mp3: &Path, t: &Transcript) -> std::io::Result<()> {
     let path = transcript_path(mp3);
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(t).unwrap())?;
