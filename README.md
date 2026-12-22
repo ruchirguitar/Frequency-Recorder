@@ -85,12 +85,11 @@ frequencies. Some parts haven't been tried by hand yet (see
 
 ## Install
 
-1. **Get the installer.** On GitHub, open **Actions → Windows app**, pick the
-   latest green run for your branch, and download the
-   `frequency-recorder-windows-installer` artifact. Run the `.exe` inside.
-   It's a per-user install and doesn't need administrator rights. There are
-   no signed releases yet, so Windows SmartScreen may warn you the first
-   time.
+1. **Get the installer.** Download the `.exe` from the
+   [latest release](https://github.com/ruchirguitar/Frequency-Recorder/releases/latest)
+   and run it. It's a per-user install and doesn't need administrator rights.
+   It isn't signed, so Windows SmartScreen may warn you. Installing over an
+   older version keeps your frequencies, nets and recordings.
 2. **Install the USB driver for the dongle, once per PC.** Windows doesn't
    let programs talk to an RTL-SDR until it uses the WinUSB driver:
    1. Plug in the dongle.
@@ -147,11 +146,13 @@ The app has a Help page too (the **?** in the header) that works offline.
 ## Known gaps
 
 - Not yet tried by hand:
-  - The tray menu, close-to-tray and start with Windows.
+  - The tray menu.
   - Notifications.
-  - Unplugging and replugging the dongle.
+  - Signing in to Windows with "Start with Windows" on.
   - A scheduled net switching on by itself.
   - Opening the app from a real second device.
+- If the PC loses power or the receiver crashes, up to the last 30 seconds of
+  the transmission being recorded can be lost.
 - Only one dongle is supported at a time.
 - Background hiss on weak signals isn't filtered yet. A voice filter and
   squelch-tail trimming are planned.
@@ -187,6 +188,7 @@ and similar.
 
 ## License
 
-GPL-3.0, the same as RTLSDR-Airband. Anyone you give a build to must be able
-to get its source. The engine is RTLSDR-Airband by its authors; this fork and
-the Windows app are by Ruchir (VU22PR).
+The app is [GPL-3.0](LICENSE) or later. The engine is RTLSDR-Airband by its
+authors, mostly under the GPL version 2 or later. Anyone you give a build to must be
+able to get the source of both. The engine fork and the Windows app are by
+Ruchir (VU22PR).

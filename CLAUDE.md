@@ -112,9 +112,11 @@ reason. Test fixtures don't matter.
   autostart, silence warning, CTCSS, per-tile squelch). Checked through the dev
   server with the dongle: adding a frequency starts the engine, squelch changes
   reach the engine, Recordings lists and plays clips and nets with over marks.
-  Not yet checked by hand: tray menu and close-to-tray, start with Windows,
-  single instance, live listening speed, a scheduled net switching over, a real
-  dongle unplug/replug.
+  Checked 2026-12-22 in the installed app: upgrade from 0.2.0 keeps the setup,
+  closing keeps it running, single instance, recording, the start-with-Windows
+  registry entry. A real dongle unplug/replug recovers by itself (dev server).
+  Not yet checked by hand: the tray menu, notifications, live listening speed,
+  a scheduled net switching over, a real sign-in with start with Windows.
 - Waterfall (2026-11-12): the engine's `spectrum` device output (512 bins,
   15 lines/s, UDP 17299) -> `spectrum.rs` (last 10 min, max 20000 lines, each
   with its arrival time) -> `/api/spectrum`

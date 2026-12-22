@@ -96,7 +96,8 @@ pub fn set_autostart(exe: &Path, enabled: bool) -> Result<(), String> {
     {
         let launcher = auto_launch::AutoLaunchBuilder::new()
             .set_app_name("Frequency Recorder")
-            .set_app_path(&exe.to_string_lossy())
+            // the crate writes the path as it is, and "Frequency Recorder" has a space in it
+            .set_app_path(&format!("\"{}\"", exe.display()))
             .set_args(&["--hidden"])
             .build()
             .map_err(|e| e.to_string())?;

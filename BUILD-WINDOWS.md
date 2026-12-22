@@ -16,13 +16,13 @@ These are the same steps the GitHub Actions workflows run.
    ```
 3. Clone with the engine submodule:
    ```bash
-   git clone --recurse-submodules https://github.com/ruchirguitar/RTLSDR-Airband-WinGUI
+   git clone --recurse-submodules https://github.com/ruchirguitar/Frequency-Recorder
    ```
 
 ## 2. Build the engine (in the UCRT64 window)
 
 ```bash
-cd RTLSDR-Airband-WinGUI/engine
+cd Frequency-Recorder/engine
 cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DNFM=TRUE -DPLATFORM=generic -DPULSEAUDIO=OFF
 cmake --build build
 ./build/src/rtl_airband.exe -v
@@ -47,14 +47,14 @@ Devices**, select **"Bulk-In, Interface (Interface 0)"**, pick **WinUSB**, and c
 
 Install [Rust](https://rustup.rs/) (default options), [Node.js](https://nodejs.org/) LTS,
 [CMake](https://cmake.org/download/) and [LLVM](https://github.com/llvm/llvm-project/releases)
-(for libclang). The backend compiles whisper.cpp for transcription; without
-LLVM it falls back to whisper-rs's bundled bindings and warns.
+(for libclang). The backend compiles whisper.cpp for transcription, and
+whisper-rs doesn't build on Windows without LLVM.
 `app/.cargo/config.toml` builds whisper.cpp for AVX2 rather than the build
 PC's own processor, so installers run on any PC from about 2015 on.
 Then, in the UCRT64 window, copy the engine and its DLLs into the app:
 
 ```bash
-cd RTLSDR-Airband-WinGUI
+cd Frequency-Recorder
 out=app/src-tauri/engine-bin
 cp engine/build/src/rtl_airband.exe "$out/"
 ldd engine/build/src/rtl_airband.exe | awk '/ucrt64/ {print $3}' | xargs -r -I{} cp {} "$out/"
@@ -64,7 +64,7 @@ cp -r /ucrt64/lib/SoapySDR "$out/" 2>/dev/null || true
 and in a normal PowerShell window:
 
 ```powershell
-cd RTLSDR-Airband-WinGUI\app
+cd Frequency-Recorder\app
 cargo test -p airband-backend           # backend tests
 cd src-tauri
 npx --yes @tauri-apps/cli@2 dev         # run the app from source
@@ -108,7 +108,7 @@ dongle; data in `%TEMP%\frequency-recorder-dev`). Quit the installed app first:
 they can't share the dongle or port 5050.
 
 ```powershell
-cd RTLSDR-Airband-WinGUI\app
+cd Frequency-Recorder\app
 cargo run -p airband-backend --example dev_server        # http://127.0.0.1:5050
 $env:PORT = 5060; cargo run -p airband-backend --example dev_server   # another port
 ```
