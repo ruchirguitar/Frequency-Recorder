@@ -937,7 +937,7 @@ async function loadTranscription() {
   try { info = await api("/api/transcription"); } catch (e) { $("#tx-status").textContent = e.message; return; }
   renderModels(info);
   const st = info.status;
-  const text = !info.cpu_supported ? "This PC's processor is too old for transcription: it needs AVX2 (most PCs from 2015 on have it)."
+  const text = !info.cpu_supported ? "This PC's processor is too old for transcription: it needs AVX2. Intel Core and AMD processors from 2015 on have it; many Celeron and Pentium chips don't, even recent ones."
     : {
       off: "Off.",
       unsupported: "This PC's processor is too old for transcription.",

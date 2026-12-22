@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "airband-backend"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "auto-launch",
  "axum",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "frequency-recorder"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "airband-backend",
  "tauri",
