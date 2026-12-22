@@ -439,3 +439,36 @@ async fn model_downloads_only_from_the_catalog_and_deletes_only_models() {
     assert!(f.dir.path().join("data/station.json").exists());
     assert_eq!(call_json(&f.app, "POST", "/api/transcription/download/cancel", None).await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn a_damaged_setup_is_kept_and_the_last_good_one_used() {
+    let f = fixture();
+    let (s, _) = call_json(&f.app, "PUT", "/api/station", Some(two_repeaters())).await;
+    assert_eq!(s, StatusCode::OK);
+    let data = f.app.paths.data_dir.clone();
+    let bad = r#"{"frequencies": [{"mhz": 145.4, "modulation": "usb"}]}"#;
+    std::fs::write(data.join("station.json"), bad).unwrap();
+
+    let again = AppState::new(f.app.paths.clone());
+    assert_eq!(again.station().frequencies.len(), 2);
+    assert_eq!(again.station().nets.len(), 1);
+    let (_, v) = call_json(&again, "GET", "/api/status", None).await;
+    assert!(v["warnings"][0].as_str().unwrap().contains("last good copy"), "{v}");
+    let damaged = std::fs::read_dir(&data).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("station.damaged-")).expect("kept");
+    assert_eq!(std::fs::read_to_string(damaged.path()).unwrap(), bad);
+
+    let third = AppState::new(f.app.paths.clone());
+    assert_eq!(third.station().frequencies.len(), 2, "station.json is whole again");
+    assert!(third.setup_warning.is_none());
+}
+
+#[test]
+fn a_damaged_setup_without_a_backup_is_still_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(load_station(dir.path()), (Station::default(), None), "a new install has nothing to warn about");
+    std::fs::write(dir.path().join("station.json"), "").unwrap();
+    let (s, warning) = load_station(dir.path());
+    assert_eq!(s, Station::default());
+    assert!(warning.unwrap().contains("started empty"));
+    assert!(std::fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("station.damaged-")));
+}

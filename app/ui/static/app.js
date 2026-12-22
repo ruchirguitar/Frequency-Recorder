@@ -1260,7 +1260,7 @@ const HELP = [
   ["recordings", "Recordings and disk space", `
     <p><a href="#/recordings">Recordings</a> shows one day at a time: a timeline per frequency (click a mark to hear it), a summary, every net and clip, and activity for the last 14 days.</p>
     <p>Files go to <code>Documents\\Frequency Recordings</code> unless you chose another folder in Settings, sorted by frequency and date. Each has a small <code>.segments.tsv</code> next to it with the time of every over.</p>
-    <p><b>Disk space.</b> Recording stops when the drive is full, and a warning appears well before. <i>Settings → Delete everyday recordings older than</i> clears old clips automatically; nets are kept.</p>`],
+    <p><b>Disk space.</b> Recording stops when the drive is full, and a warning appears well before. <i>Settings → Delete everyday recordings older than</i> clears old clips automatically; nets are kept, and so are any files the app didn't make.</p>`],
   ["transcription", "Transcription", `
     <p>The app can turn nets, and any frequency you choose, into text, on this PC; nothing is sent anywhere.</p>
     <ol>
@@ -1292,6 +1292,10 @@ const HELP = [
       <dd>Weak FM signals sound hissy. Raise the squelch a step, improve the antenna, or check the gain.</dd>
       <dt>Another device can't connect</dt>
       <dd>Same Wi-Fi? Windows network set to <i>Private</i>? Firewall allowed for Frequency Recorder?</dd>
+      <dt>"A frequency has stopped being saved"</dt>
+      <dd>The recordings folder couldn't be written to. Is the drive connected, and not full? Check the folder in Settings, then switch to <i>Listen only</i> and back to <i>Auto-record</i>.</dd>
+      <dt>"Your setup file was damaged"</dt>
+      <dd>The app went back to the last good copy and kept the damaged file. Check that your frequencies and nets are right.</dd>
       <dt>"The recorder stopped unexpectedly"</dt>
       <dd>Open <i>Settings → Recorder log and settings file</i>; the last lines say why. That log helps if you report a problem.</dd>
     </dl>`],

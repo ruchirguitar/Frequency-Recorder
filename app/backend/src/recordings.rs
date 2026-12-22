@@ -63,16 +63,68 @@ fn mtime_unix(meta: &std::fs::Metadata) -> f64 {
     meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-fn walk(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+fn walk(dir: &Path, ending: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         match entry.file_type() {
-            Ok(t) if t.is_dir() => walk(base, &path, out),
-            Ok(_) if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mp3")) => out.push(path),
+            Ok(t) if t.is_dir() => walk(&path, ending, out),
+            Ok(_) if entry.file_name().to_string_lossy().to_ascii_lowercase().ends_with(ending) => out.push(path),
             _ => {}
         }
     }
+}
+
+/// Whether `rel` (relative to the recordings folder, with '/') is where and how
+/// the engine saves recordings: `<freq>/YYYY/MM/DD/<freq>_YYYYMMDD_HHMMSS.mp3`,
+/// or the same with a net's name under `Nets/`. The user may have picked a
+/// folder with other files in it, and those must never be touched.
+fn made_by_app(rel: &str) -> bool {
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    let parts: Vec<&str> = rel.split('/').collect();
+    let (name, dated) = match parts.as_slice() {
+        [nets, name, dated @ ..] if *nets == NETS_DIR => (*name, dated),
+        [freq, dated @ ..] if freq.split_once('.').is_some_and(|(mhz, frac)| !mhz.is_empty() && digits(mhz, mhz.len()) && (3..=4).contains(&frac.len()) && digits(frac, frac.len())) => (*freq, dated),
+        _ => return false,
+    };
+    let [y, m, d, file] = dated else { return false };
+    let stamp = file.strip_prefix(name).and_then(|s| s.strip_prefix('_')).and_then(|s| s.strip_suffix(".mp3"));
+    digits(y, 4) && digits(m, 2) && digits(d, 2) && stamp.and_then(|s| s.split_once('_')).is_some_and(|(day, time)| digits(day, 8) && digits(time, 6))
+}
+
+fn with_tmp(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".tmp");
+    s.into()
+}
+
+/// The engine writes `x.mp3.tmp` and renames it when the recording ends. After a
+/// crash or a power cut the .tmp stays, with everything up to that moment in
+/// it: finish the rename so it is listed. Only call this while the engine is
+/// stopped. Returns how many recordings came back.
+pub fn recover_unfinished(base: &Path) -> usize {
+    let mut files = Vec::new();
+    walk(base, ".mp3.tmp", &mut files);
+    let mut recovered = 0;
+    for tmp in files {
+        let mp3 = tmp.with_extension("");
+        if !made_by_app(&relative(base, &mp3)) || mp3.exists() {
+            continue;
+        }
+        let log = segment_log_for(&mp3);
+        let log_tmp = with_tmp(&log);
+        if std::fs::metadata(&tmp).map(|m| m.len() == 0).unwrap_or(false) {
+            // cut off before any audio reached the disk
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(&log_tmp);
+        } else if std::fs::rename(&tmp, &mp3).is_ok() {
+            if log_tmp.is_file() && !log.exists() {
+                let _ = std::fs::rename(&log_tmp, &log);
+            }
+            recovered += 1;
+        }
+    }
+    recovered
 }
 
 fn relative(base: &Path, path: &Path) -> String {
@@ -83,7 +135,7 @@ fn relative(base: &Path, path: &Path) -> String {
 /// still writing end in .tmp and are not listed.
 pub fn scan(base: &Path) -> Vec<Recording> {
     let mut files = Vec::new();
-    walk(base, base, &mut files);
+    walk(base, ".mp3", &mut files);
     let mut out: Vec<Recording> = files
         .into_iter()
         .filter_map(|path| {
@@ -121,17 +173,21 @@ pub fn total_bytes(base: &Path) -> u64 {
     walk_size(base)
 }
 
-/// Clips older than `days` (none when `days` is 0). Net recordings never expire.
+/// Clips older than `days` (none when `days` is 0). Net recordings never
+/// expire, and neither do files the app didn't make.
 fn expired(base: &Path, days: u32, now: SystemTime) -> Vec<PathBuf> {
     if days == 0 {
         return Vec::new();
     }
     let Some(cutoff) = now.checked_sub(std::time::Duration::from_secs(days as u64 * 86400)) else { return Vec::new() };
     let mut files = Vec::new();
-    walk(base, base, &mut files);
+    walk(base, ".mp3", &mut files);
     files
         .into_iter()
-        .filter(|path| relative(base, path).split('/').next() != Some(NETS_DIR))
+        .filter(|path| {
+            let rel = relative(base, path);
+            made_by_app(&rel) && rel.split('/').next() != Some(NETS_DIR)
+        })
         .filter(|path| std::fs::metadata(path).and_then(|m| m.modified()).map(|t| t < cutoff).unwrap_or(false))
         .collect()
 }
@@ -218,9 +274,12 @@ mod tests {
     fn retention_deletes_old_clips_but_keeps_nets() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
-        let clip = base.join("145.400/a.mp3");
-        let tsv = base.join("145.400/a.segments.tsv");
-        let net = base.join("Nets/Morning net/b.mp3");
+        let clip = base.join("145.400/2026/11/12/145.400_20261112_070201.mp3");
+        let tsv = base.join("145.400/2026/11/12/145.400_20261112_070201.segments.tsv");
+        let net = base.join("Nets/Morning net/2026/11/12/Morning net_20261112_070012.mp3");
+        // the user's own files, in a folder they chose for recordings
+        let own = ["song.mp3", "Album/01 song.mp3", "145.400/song.mp3", "145.400/2026/11/12/song.mp3", "Music/2026/11/12/Music_20261112_070201.mp3"];
+        own.iter().for_each(|p| write(&base.join(p), "x"));
         write(&clip, "x");
         write(&tsv, TSV);
         write(&net, "x");
@@ -231,6 +290,7 @@ mod tests {
         assert_eq!(apply_retention(base, 90, now + Duration::from_secs(91 * 86400)), 1);
         assert!(!clip.exists() && !tsv.exists());
         assert!(net.exists());
+        own.iter().for_each(|p| assert!(base.join(p).exists(), "{p} is not ours to delete"));
         assert!(total_bytes(base) >= 1);
     }
 
@@ -238,15 +298,41 @@ mod tests {
     fn retention_preview_counts_what_would_go_without_deleting() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
-        write(&base.join("145.400/a.mp3"), "12345");
-        write(&base.join("145.400/a.segments.tsv"), "123");
-        write(&base.join("145.400/b.mp3"), "1234567");
+        let day = base.join("145.400/2026/11/12");
+        write(&day.join("145.400_20261112_070201.mp3"), "12345");
+        write(&day.join("145.400_20261112_070201.segments.tsv"), "123");
+        write(&day.join("145.400_20261112_080000.mp3"), "1234567");
+        write(&base.join("song.mp3"), "not ours");
         write(&base.join("Nets/Morning net/c.mp3"), "1234567890");
 
         let later = SystemTime::now() + Duration::from_secs(91 * 86400);
         assert_eq!(retention_preview(base, 90, later), RetentionPreview { recordings: 2, bytes: 15 }, "segment logs count, nets don't");
         assert_eq!(retention_preview(base, 90, SystemTime::now()), RetentionPreview { recordings: 0, bytes: 0 });
         assert_eq!(retention_preview(base, 0, later), RetentionPreview { recordings: 0, bytes: 0 }, "0 days keeps everything");
-        assert!(base.join("145.400/a.mp3").exists(), "a preview deletes nothing");
+        assert!(day.join("145.400_20261112_070201.mp3").exists(), "a preview deletes nothing");
+    }
+
+    #[test]
+    fn recordings_cut_off_by_a_crash_come_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let net = base.join("Nets/સવાર નેટ/2026/11/12");
+        write(&net.join("સવાર નેટ_20261112_070012.mp3.tmp"), "audio");
+        write(&net.join("સવાર નેટ_20261112_070012.segments.tsv.tmp"), TSV);
+        let day = base.join("145.400/2026/11/12");
+        write(&day.join("145.400_20261112_080000.mp3.tmp"), "");
+        write(&day.join("145.400_20261112_090000.mp3.tmp"), "newer");
+        write(&day.join("145.400_20261112_090000.mp3"), "finished");
+        write(&base.join("download.mp3.tmp"), "someone else's");
+
+        assert_eq!(recover_unfinished(base), 1);
+        let recs = scan(base);
+        let rec = recs.iter().find(|r| r.net.is_some()).expect("the net is listed");
+        assert_eq!(rec.overs.len(), 2, "with its segment log");
+        assert!(!day.join("145.400_20261112_080000.mp3.tmp").exists(), "an empty file is dropped");
+        assert_eq!(std::fs::read_to_string(day.join("145.400_20261112_090000.mp3")).unwrap(), "finished", "nothing is overwritten");
+        assert!(day.join("145.400_20261112_090000.mp3.tmp").exists());
+        assert!(base.join("download.mp3.tmp").exists(), "not ours");
+        assert_eq!(recover_unfinished(base), 0);
     }
 }

@@ -40,6 +40,9 @@ pub struct SupervisorState {
     pub disk_used: Option<u64>,
     pub disk_checked: Option<Instant>,
     pub retention_checked: Option<Instant>,
+    /// The engine last stopped cleanly, so it left no unfinished recordings.
+    /// False when the app starts: it may have been cut off last time.
+    pub stopped_cleanly: bool,
     /// Frequency id -> the last-heard time seen at the previous tick, to spot new activity.
     pub activity_seen: HashMap<String, f64>,
 }
@@ -198,7 +201,7 @@ pub fn tick(app: &AppState, now_local: NaiveDateTime) {
 
     if let Some(reason) = blocked {
         if running {
-            app.process.stop(STOP_TIMEOUT);
+            sup.stopped_cleanly = app.process.stop(STOP_TIMEOUT);
         }
         sup.engine_config = None;
         sup.engine_started = None;
@@ -208,14 +211,16 @@ pub fn tick(app: &AppState, now_local: NaiveDateTime) {
     } else {
         let _ = std::fs::create_dir_all(rec_dir.join(NETS_DIR));
         let start = |sup: &mut SupervisorState, restart: bool| {
+            if restart {
+                sup.stopped_cleanly = app.process.stop(STOP_TIMEOUT);
+            }
+            // nothing is writing now, so any .tmp left is a recording that was cut off
+            if !sup.stopped_cleanly {
+                crate::recordings::recover_unfinished(&rec_dir);
+                sup.stopped_cleanly = true;
+            }
             let conf_path = app.paths.data_dir.join("engine.conf");
-            let result = std::fs::write(&conf_path, &config).map_err(|e| format!("Could not write {}: {e}", conf_path.display())).and_then(|_| {
-                if restart {
-                    app.process.restart(&app.paths.engine_binary, &conf_path)
-                } else {
-                    app.process.start(&app.paths.engine_binary, &conf_path)
-                }
-            });
+            let result = std::fs::write(&conf_path, &config).map_err(|e| format!("Could not write {}: {e}", conf_path.display())).and_then(|_| app.process.start(&app.paths.engine_binary, &conf_path));
             match result {
                 Ok(()) => {
                     sup.problem = None;
@@ -254,6 +259,7 @@ pub fn tick(app: &AppState, now_local: NaiveDateTime) {
         } else {
             if sup.engine_config.take().is_some() {
                 sup.restarts += 1;
+                sup.stopped_cleanly = false;
                 sup.problem = Some(explain_exit(&app.process.logs(0)));
                 sup.backoff_sec = next_backoff(sup.backoff_sec);
                 sup.retry_at = Some(Instant::now() + Duration::from_secs(sup.backoff_sec));
