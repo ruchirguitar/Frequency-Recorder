@@ -268,6 +268,16 @@ input.invalid { border-color: var(--red); }
 .net-card .overs { flex: none; height: 30px; }
 .net-card .overs i { background: var(--amber-dim); }
 .net-card .overs b { position: absolute; top: 2px; bottom: 2px; width: 2px; background: var(--cyan); }
+.models { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); }
+.model { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 14px; border-bottom: 1px solid var(--line-soft); }
+.model:last-child { border-bottom: 0; }
+.model.current { background: var(--row-hi); }
+.model .text { flex: 1 1 260px; min-width: 0; }
+.model .title { font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.model .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.model-act { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dl-bar { position: relative; width: 140px; height: 8px; border-radius: 4px; background: var(--inset); border: 1px solid var(--line); overflow: hidden; }
+.dl-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--amber); transition: width 0.3s; }
 .tx { display: flex; flex-direction: column; gap: 4px; padding: 8px 16px 12px 70px; border-bottom: 1px solid var(--line-soft); font-size: 14px; line-height: 1.45; }
 .net-card .tx { padding: 0; border: 0; }
 .tx p { margin: 0; display: flex; gap: 10px; align-items: baseline; }

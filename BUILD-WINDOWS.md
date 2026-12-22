@@ -81,7 +81,7 @@ Installers land in `app\target\release\bundle\nsis\` (`.exe`) and `...\bundle\ms
 | Auto-record / Listen only switch | `%APPDATA%\org.frequencyrecorder.app\state.json` |
 | Network-access password (salted hash only) | `%APPDATA%\org.frequencyrecorder.app\remote.json` |
 | Engine config the app writes (don't edit) | `%APPDATA%\org.frequencyrecorder.app\engine.conf` |
-| Transcription models (Whisper `ggml-*.bin`) | `%APPDATA%\org.frequencyrecorder.app\models\` |
+| Transcription models (Whisper `ggml-*.bin`, `.part` while downloading) | `%APPDATA%\org.frequencyrecorder.app\models\` |
 | Transcripts | Next to each recording, `<name>.transcript.json` |
 | Recordings (default, changeable in Settings) | `Documents\Frequency Recordings\<freq>\` and `...\Nets\<net name>\` |
 

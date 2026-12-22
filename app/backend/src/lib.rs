@@ -5,6 +5,7 @@
 pub mod activity;
 pub mod libconfig;
 pub mod live;
+pub mod models;
 pub mod process;
 pub mod recordings;
 pub mod remote;
@@ -60,6 +61,7 @@ pub struct AppState {
     pub notifier: Mutex<Option<Notifier>>,
     pub remote: remote::RemoteAccess,
     pub transcription: transcribe::Shared,
+    pub downloads: models::Downloads,
 }
 
 pub type Notifier = Arc<dyn Fn(&str, &str) + Send + Sync>;
@@ -129,6 +131,7 @@ impl AppState {
             recording_enabled: Mutex::new(prefs.recording_enabled),
             notifier: Mutex::new(None),
             transcription: Mutex::new(Default::default()),
+            downloads: Default::default(),
         })
     }
 
@@ -431,7 +434,34 @@ async fn get_transcription(State(app): State<Shared>) -> ApiResult {
         "models_dir": transcribe::models_dir(&data),
         "cpu_supported": transcribe::cpu_supported(),
         "languages": transcribe::LANGUAGES,
+        "catalog": models::CATALOG,
+        "download": app.downloads.status(),
     })))
+}
+
+#[derive(Deserialize)]
+struct ModelBody {
+    file: String,
+}
+
+async fn post_model_download(State(app): State<Shared>, Json(body): Json<ModelBody>) -> ApiResult {
+    let model = models::find(&body.file).ok_or_else(|| bad_request("That isn't one of the models the app offers."))?;
+    let dir = transcribe::models_dir(&app.paths.data_dir);
+    app.downloads.start(&dir, model).map_err(|e| ApiError(StatusCode::CONFLICT, json!({"error": e})))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn post_model_cancel(State(app): State<Shared>) -> ApiResult {
+    app.downloads.cancel();
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn delete_model(State(app): State<Shared>, UrlPath(file): UrlPath<String>) -> ApiResult {
+    if !transcribe::installed_models(&app.paths.data_dir).contains(&file) {
+        return Err(not_found());
+    }
+    std::fs::remove_file(transcribe::models_dir(&app.paths.data_dir).join(&file)).map_err(internal)?;
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn delete_recording(State(app): State<Shared>, UrlPath(relpath): UrlPath<String>) -> ApiResult {
@@ -554,6 +584,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/recordings", get(list_recordings))
         .route("/api/activity", get(get_activity))
         .route("/api/transcription", get(get_transcription))
+        .route("/api/transcription/download", post(post_model_download))
+        .route("/api/transcription/download/cancel", post(post_model_cancel))
+        .route("/api/transcription/models/:file", delete(delete_model))
         .route("/api/retention-preview", get(retention_preview))
         .route("/api/recordings/*relpath", delete(delete_recording))
         .route("/api/reveal", post(reveal))
