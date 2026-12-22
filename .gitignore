@@ -2,3 +2,5 @@ app/target/
 app/src-tauri/gen/
 app/src-tauri/engine-bin/*
 !app/src-tauri/engine-bin/.gitkeep
+app/src-tauri/speech-bin/*.exe
+app/src-tauri/speech-bin/*.dll

@@ -15,6 +15,7 @@ async fn main() {
         data_dir: data.clone(),
         default_recordings_dir: data.join("recordings"),
         engine_binary: engine,
+        speech_binary: app_dir.join("src-tauri/speech-bin/sherpa-onnx-offline.exe").to_string_lossy().into_owned(),
         autostart_exe: None,
     });
     state.start_supervisor();

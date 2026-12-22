@@ -3,6 +3,7 @@
 //! (station.rs) and a supervisor (supervisor.rs) keeps the engine running.
 
 pub mod activity;
+pub mod gujarati;
 pub mod libconfig;
 pub mod live;
 pub mod models;
@@ -47,6 +48,8 @@ pub struct Paths {
     pub data_dir: PathBuf,
     pub default_recordings_dir: PathBuf,
     pub engine_binary: String,
+    /// sherpa-onnx's program for the Gujarati model (gujarati.rs).
+    pub speech_binary: String,
     /// The app's own executable, for "Start with Windows". None where that makes no sense (dev server).
     pub autostart_exe: Option<PathBuf>,
 }
@@ -476,11 +479,12 @@ async fn list_recordings(State(app): State<Shared>, Query(q): Query<RecordingsQu
     let b = base.clone();
     let station = app.station();
     let job = app.transcription.lock().unwrap().clone();
+    let ready = transcribe::Ready::of(&app, &station);
     let recs = blocking(move || {
         // what the transcriber will get to; nothing while it's off or has no model
         let todo: std::collections::HashSet<String> = if matches!(job.state.as_str(), "loading" | "idle" | "working") {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-            transcribe::pending(&recs, &station, &b, now).into_iter().map(|r| r.path.clone()).collect()
+            transcribe::pending(&recs, &station, &b, now, ready).into_iter().map(|r| r.path.clone()).collect()
         } else {
             Default::default()
         };

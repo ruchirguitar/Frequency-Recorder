@@ -1,0 +1,3 @@
+# Speech model vocabulary: must stay byte for byte as published
+app/backend/assets/indicconformer-tokens.txt -text
+*.sh text eol=lf

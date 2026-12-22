@@ -1,10 +1,11 @@
-//! Downloading Whisper models into the app's models folder.
+//! Downloading speech models into the app's models folder.
 //!
-//! Models come from the whisper.cpp project's own Hugging Face repository.
+//! Whisper models come from the whisper.cpp project's own Hugging Face
+//! repository, the Gujarati one from a published conversion of AI4Bharat's.
 //! Each is fetched into `<file>.part` (resumed with an HTTP range request after
 //! a dropped connection or an app restart), checked against its published
 //! SHA-256, and only then renamed to `<file>`, so a half-downloaded or damaged
-//! model is never offered to Whisper.
+//! model is never used.
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -14,44 +15,63 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
-
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct ModelInfo {
     pub file: &'static str,
+    #[serde(skip)]
+    pub url: &'static str,
     pub label: &'static str,
     pub bytes: u64,
     #[serde(skip)]
     pub sha256: &'static str,
     pub note: &'static str,
     pub recommended: bool,
+    /// Set for a model used only for this language, beside the chosen one.
+    pub language: Option<&'static str>,
 }
 
-/// Sizes and checksums from the repository's file list (2026-12-21).
-pub const CATALOG: [ModelInfo; 3] = [
+/// Sizes and checksums from the repositories' file lists (2026-12-22).
+pub const CATALOG: [ModelInfo; 4] = [
     ModelInfo {
         file: "ggml-base-q5_1.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
         label: "Base",
         bytes: 59_707_625,
         sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
-        note: "Fast on any PC. Fine for clear English; Gujarati and Hindi come out poorly, often in the wrong script.",
+        note: "Fast on any PC. Fine for clear English; Hindi comes out poorly, often in the wrong script.",
         recommended: false,
+        language: None,
     },
     ModelInfo {
         file: "ggml-small-q5_1.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
         label: "Small",
         bytes: 190_085_487,
         sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
         note: "Good English, fair Hindi. A few times slower than Base.",
         recommended: false,
+        language: None,
     },
     ModelInfo {
         file: "ggml-large-v3-turbo-q5_0.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
         label: "Large v3 Turbo",
         bytes: 574_041_195,
         sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-        note: "Best for Gujarati and Hindi, and for callsigns. The slowest: on a mini PC it can take about as long as the recording.",
+        note: "Best for Hindi and for callsigns. The slowest: about a minute for each over, more on a slower PC. Writes Gujarati as Hindi.",
         recommended: true,
+        language: None,
+    },
+    // AI4Bharat's IndicConformer (MIT), converted for sherpa-onnx
+    ModelInfo {
+        file: crate::gujarati::MODEL_FILE,
+        url: "https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx/resolve/9721eb71eea141fae0982cfcdb9dd2e3d4953c4a/gu/model.int8.onnx",
+        label: "Gujarati (IndicConformer)",
+        bytes: 197_595_461,
+        sha256: "822ed7f0b809bbd479275bf91c913d05564b88c0d082bbcba2f37999b88cb598",
+        note: "Used for frequencies and nets whose language is set to Gujarati. Quick: a second or two for each over. Writes everything in Gujarati script, English and Hindi words too.",
+        recommended: false,
+        language: Some("gu"),
     },
 ];
 
@@ -71,15 +91,15 @@ pub struct Download {
 
 /// Where the bytes come from: the web in the app, memory in tests.
 pub trait Source: Send + Sync {
-    /// Opens the file from byte `from`. Returns the reader and whether it
+    /// Opens `url` from byte `from`. Returns the reader and whether it
     /// really starts there (false: the server sent the whole file again).
-    fn open(&self, file: &str, from: u64) -> Result<(Box<dyn Read + Send>, bool), String>;
+    fn open(&self, url: &str, from: u64) -> Result<(Box<dyn Read + Send>, bool), String>;
 }
 
 pub struct Web;
 
 impl Source for Web {
-    fn open(&self, file: &str, from: u64) -> Result<(Box<dyn Read + Send>, bool), String> {
+    fn open(&self, url: &str, from: u64) -> Result<(Box<dyn Read + Send>, bool), String> {
         let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .tls_config(tls)
@@ -90,7 +110,7 @@ impl Source for Web {
             .user_agent("FrequencyRecorder")
             .build()
             .into();
-        let mut req = agent.get(format!("{BASE_URL}{file}"));
+        let mut req = agent.get(url);
         if from > 0 {
             req = req.header("Range", format!("bytes={from}-"));
         }
@@ -238,7 +258,7 @@ impl Downloads {
         if have == model.bytes {
             return Ok(());
         }
-        let (mut reader, resumed) = self.inner.source.open(model.file, have).map_err(Stop::Failed)?;
+        let (mut reader, resumed) = self.inner.source.open(model.url, have).map_err(Stop::Failed)?;
         if !resumed {
             have = 0;
         }
@@ -335,7 +355,7 @@ mod tests {
 
     fn model_for(data: &[u8]) -> &'static ModelInfo {
         let sum: String = Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
-        Box::leak(Box::new(ModelInfo { file: "ggml-test.bin", label: "Test", bytes: data.len() as u64, sha256: Box::leak(sum.into_boxed_str()), note: "", recommended: false }))
+        Box::leak(Box::new(ModelInfo { file: "ggml-test.bin", url: "", language: None, label: "Test", bytes: data.len() as u64, sha256: Box::leak(sum.into_boxed_str()), note: "", recommended: false }))
     }
 
     fn flaky(data: &[u8], drop_after: Vec<usize>, honours_range: bool) -> Arc<Flaky> {
@@ -447,7 +467,8 @@ mod tests {
     fn catalog_is_sane() {
         assert_eq!(CATALOG.iter().filter(|m| m.recommended).count(), 1);
         for m in CATALOG {
-            assert!(m.file.starts_with("ggml-") && m.file.ends_with(".bin"));
+            assert!(m.url.starts_with("https://huggingface.co/"));
+            assert_eq!(m.language.is_none(), m.file.starts_with("ggml-") && m.file.ends_with(".bin") && m.url.ends_with(m.file));
             assert_eq!(m.sha256.len(), 64);
             assert!(find(m.file).is_some());
         }

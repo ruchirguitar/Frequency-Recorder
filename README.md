@@ -61,13 +61,16 @@ frequencies. Some parts haven't been tried by hand yet (see
   this week, a bar chart of the last 14 days (click a day to open it) and the
   busiest hours of the day.
 - **Transcription.** Turns nets, and any frequency you choose, into text on
-  this PC with Whisper (nothing is sent anywhere). English, Gujarati and
-  Hindi, or Auto to detect each over's language; each frequency and net can
-  have its own. The text appears under
+  this PC (nothing is sent anywhere): English and Hindi with Whisper,
+  Gujarati with AI4Bharat's IndicConformer. Auto detects English and Hindi
+  over by over; each frequency and net can have its own language. The text appears under
   each recording, with a progress bar while it's being made; click a time to
   hear that over. Download a model in
-  Settings → Transcription: Large v3 Turbo (574 MB) is the one for Gujarati
-  and Hindi; Base (60 MB) is quick but only good for English. Downloads
+  Settings → Transcription: Large v3 Turbo (574 MB) is the one for English
+  and Hindi; Base (60 MB) is quick but only good for English. For Gujarati,
+  also download the Gujarati model (198 MB) and set the frequency's or net's
+  language to Gujarati; everything said there is then written in Gujarati
+  script. Downloads
   carry on where they stopped if the connection drops. An optional hiss
   clean-up runs before Whisper; it's off by default because it made little
   difference in testing.
@@ -193,3 +196,8 @@ The app is [GPL-3.0](LICENSE) or later. The engine is RTLSDR-Airband by its
 authors, mostly under the GPL version 2 or later. Anyone you give a build to must be
 able to get the source of both. The engine fork and the Windows app are by
 Ruchir (VU22PR).
+
+Gujarati transcription uses AI4Bharat's [IndicConformer](https://huggingface.co/ai4bharat)
+(MIT; [conversion](https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx)
+under Apache-2.0), run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0)
+and ONNX Runtime (MIT).

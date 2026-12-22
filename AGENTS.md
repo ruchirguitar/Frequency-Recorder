@@ -58,7 +58,8 @@ A Windows desktop app for RTLSDR-Airband aimed at recording ham nets.
   (tauri-plugin-notification), hides to the tray on close when
   `close_to_tray` is set, starts hidden with `--hidden` (used by autostart), and
   allows one instance only. Bundles `app/ui` and `src-tauri/engine-bin/` (the
-  engine exe + DLLs, filled in by CI or by hand, not committed).
+  engine exe + DLLs, filled in by CI or by hand, not committed) and
+  `src-tauri/speech-bin/` (the Gujarati speech program, same).
 - `.github/workflows/windows.yml`: builds the engine with MSYS2, runs backend
   tests and produces the NSIS/MSI installers as artifacts.
 
@@ -184,7 +185,9 @@ reason. Test fixtures don't matter.
   supervisor takes the newest recording from the last 7 days that's wanted
   (`settings.transcribe_nets` for nets, `Frequency.transcribe` otherwise) and
   has no `<stem>.transcript.json`, and runs Whisper on each over separately
-  (from the segment log, 0.2 s padding, overs under 0.4 s skipped) so silence
+  (from the segment log, 0.2 s padding but kept clear of the beep between overs,
+  which Whisper hears as "Thank you."; overs under 0.4 s, and under 1.5 s with no
+  voice in them, skipped) so silence
   can't make it invent text. mp3s are 8 kHz (engine MP3_RATE); `to_16k`
   doubles them with a windowed-sinc half-band filter. Uses half the cores
   (max 4) to leave the engine room. `recordings::companions` deletes the
@@ -212,6 +215,21 @@ reason. Test fixtures don't matter.
   `installed_models` lists). A finished download becomes the model in use if
   none was chosen. Checked against the real server: cancel at 2.8 MB, resumed
   from 2,822,413 bytes, finished, checksum matched.
+- Gujarati (2026-12-22, `gujarati.rs`): Whisper writes Gujarati as Hindi
+  (Turbo gave it a 0-4% chance of being Gujarati on real recordings), so where
+  `language_for` is `gu` and the model is installed, the worker uses
+  AI4Bharat's IndicConformer (int8 ONNX, 198 MB, in `CATALOG` with
+  `language: Some("gu")`; never `transcribe_model`). It runs in sherpa-onnx's
+  `sherpa-onnx-offline.exe` (`speech-bin/` -> `speech/`, fetched by
+  `fetch-speech.sh`, pinned by SHA-256), one run per over at low priority: the
+  static library is built for another C runtime than ours, and a crash there
+  can't take the app down. File names are relative because the program can't
+  be relied on with non-English paths. The model drops words in audio over
+  about 15 s and crashes on 4 minutes, so `pieces` cuts overs at the quietest
+  moment, at most 10 s each. It writes only Gujarati script and Auto never
+  picks it. Without it Whisper stands in; with only it, just recordings set to
+  Gujarati are done (`Ready`). The vocabulary (`assets/indicconformer-tokens.txt`)
+  is compiled in and must stay byte for byte (`.gitattributes`).
 - Transcription progress (2026-12-22): `Status.progress` moves after each over
   (Whisper itself gives nothing useful within one), `/api/recordings` marks each
   recording `transcribing`: `working`, `waiting` or null, and Recordings polls
@@ -230,9 +248,10 @@ reason. Test fixtures don't matter.
   `transcribe::language_for` picks the net's (matched by `safe_name` folder),
   else the frequency's, else Settings. Hindi and Gujarati get an initial
   prompt in their own script (`prompt_for`): without it Whisper wrote the
-  Hindi sample in Urdu script (Base) or Latin letters (tiny). On Auto, an over
-  heard as Urdu, or as Hindi/Gujarati in the wrong script, is redone in that
-  language with its prompt (`redo_as`; about twice the time, only then). Each
+  Hindi sample in Urdu script (Base) or Latin letters (tiny). On Auto,
+  `pick_language` takes the likeliest of English, Hindi (Urdu counts as Hindi)
+  and Gujarati, never another language. An over that comes out as Hindi/Gujarati
+  in the wrong script is redone in that language with its prompt (`redo_as`; about twice the time, only then). Each
   over stores the language heard (`OverText.language`), used as `lang=` in
   the UI.
 - Help (2026-12-22): `#/help` (the ? in the header), offline, from `HELP` in
