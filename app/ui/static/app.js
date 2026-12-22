@@ -130,7 +130,7 @@ function render() {
   stopEditorTimers();
   $$(".nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === route.name && !(route.name === "frequency" && route.arg !== "new")));
   const main = $("#main");
-  const views = { monitor: viewMonitor, recordings: viewRecordings, nets: viewNets, net: viewNetEditor, frequency: viewFrequency, settings: viewSettings };
+  const views = { monitor: viewMonitor, recordings: viewRecordings, search: viewSearch, nets: viewNets, net: viewNetEditor, frequency: viewFrequency, settings: viewSettings };
   (views[route.name] || viewMonitor)(main);
   updateChrome();
 }
@@ -1005,6 +1005,50 @@ function transcriptHtml(rec) {
     `<p><button type="button" class="mono" data-act="play-at" data-path="${esc(rec.path)}" data-offset="${o.offset_sec}" aria-label="Play from ${dur(o.offset_sec)}">${dur(o.offset_sec)}</button><span>${esc(o.text)}</span></p>`).join("")}</div>`;
 }
 
+// ---------- search ----------
+
+let searchHits = [];
+
+function viewSearch(main) {
+  const q = route.query.q || "";
+  main.innerHTML = `<div class="page">
+    <div class="page-head">
+      <a class="btn icon" href="#/recordings" aria-label="Back to Recordings">${ICON.left}</a>
+      <h1>Search</h1>
+      <form class="search-box grow" data-form="search" role="search"><input type="search" name="q" value="${esc(q)}" placeholder="A callsign, a name, a word…" aria-label="Search transcripts" autofocus></form>
+    </div>
+    <section class="panel" aria-live="polite" id="search-results"><div class="muted pad">${q ? "Searching…" : "Search the transcripts: a callsign, a name or a word. Every word must be there, in any order; part of a word is enough (\"vu2\" finds VU22PR)."}</div></section>
+  </div>`;
+  if (q) runSearch(q);
+}
+
+async function runSearch(q) {
+  let r;
+  try { r = await api(`/api/search?q=${encodeURIComponent(q)}`); } catch (e) { $("#search-results").innerHTML = `<div class="muted pad">${esc(e.message)}</div>`; return; }
+  if (route.name !== "search" || route.query.q !== q) return;
+  searchHits = r.hits;
+  const box = $("#search-results");
+  if (!r.searched) {
+    box.innerHTML = `<div class="muted pad">Nothing has been transcribed yet. Turn transcription on in <a href="#/settings">Settings</a>.</div>`;
+    return;
+  }
+  if (!r.total) {
+    box.innerHTML = `<div class="muted pad">No over says “${esc(q)}”. Looked in ${r.searched} transcribed recording${r.searched === 1 ? "" : "s"} (the last 7 days).</div>`;
+    return;
+  }
+  const words = q.split(/\s+/).filter(Boolean).map((w) => esc(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const hl = words.length ? new RegExp(`(${words.join("|")})`, "giu") : null;
+  const mark = (text) => hl ? esc(text).replace(hl, "<mark>$1</mark>") : esc(text);
+  box.innerHTML = `<div class="panel-head"><h2>${r.total} over${r.total === 1 ? "" : "s"}</h2><span class="muted">${r.total > r.hits.length ? `Newest ${r.hits.length} shown. ` : ""}Click one to hear it.</span></div>
+    <div class="hits">${r.hits.map((h, i) => {
+      const at = h.start_unix + h.offset_sec;
+      return `<button type="button" class="hit" data-act="play-hit" data-i="${i}">
+        <span class="when mono">${new Date(at * 1000).toLocaleDateString([], { day: "numeric", month: "short" })} ${clock(at)}</span>
+        <span class="where"><b class="mono">${esc(h.freq)}</b>${h.net ? ` · ${esc(h.net)}` : ""}</span>
+        <span class="said">${mark(h.text)}</span></button>`;
+    }).join("")}</div>`;
+}
+
 // ---------- recordings ----------
 
 let recDay = startOfDay(new Date());
@@ -1016,6 +1060,7 @@ function viewRecordings(main) {
     <div id="banners">${bannerHtml()}</div>
     <div class="page-head">
       <h1>Recordings</h1><span class="grow"></span>
+      <form class="search-box" data-form="search" role="search"><input type="search" name="q" placeholder="Search what was said" aria-label="Search transcripts"></form>
       <button class="btn icon" type="button" data-act="day" data-delta="-1" aria-label="Previous day">${ICON.left}</button>
       <input type="date" id="rec-date" value="${dateInput(recDay)}" aria-label="Day">
       <button class="btn icon" type="button" data-act="day" data-delta="1" aria-label="Next day">${ICON.right}</button>
@@ -1560,6 +1605,10 @@ const actions = {
     $("#lanes").scrollIntoView({ behavior: "smooth", block: "center" });
   },
   "rec-filter"(el) { $("#rec-filters").dataset.filter = el.dataset.value; drawDay(); },
+  "play-hit"(el) {
+    const h = searchHits[Number(el.dataset.i)];
+    if (h) playRecording(h, h.offset_sec || 0.01);
+  },
   "play-at"(el) {
     const rec = recList.find((r) => r.path === el.dataset.path);
     if (rec) playRecording(rec, Number(el.dataset.offset) || 0.01);
@@ -1701,6 +1750,14 @@ const actions = {
     await saveStation(next);
   },
 };
+
+document.addEventListener("submit", (e) => {
+  const form = e.target.closest("[data-form=search]");
+  if (!form) return;
+  e.preventDefault();
+  const q = form.q.value.trim();
+  if (q) location.hash = `#/search?q=${encodeURIComponent(q)}`;
+});
 
 document.addEventListener("click", (e) => {
   const play = e.target.closest("[data-play]");

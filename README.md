@@ -59,6 +59,9 @@ frequencies. Some parts haven't been tried by hand yet (see
   Settings → Transcription: Large v3 Turbo (574 MB) is the one for Gujarati
   and Hindi; Base (60 MB) is quick but only good for English. Downloads
   carry on where they stopped if the connection drops.
+- **Search.** Find who said what: search the transcripts for a callsign, a
+  name or a word, in English, Gujarati or Hindi, and click a result to hear
+  that over.
 - **Other devices on your network.** Phones, tablets and other PCs on the
   same Wi-Fi can open the app with a password, optionally as *watch and
   listen only*.

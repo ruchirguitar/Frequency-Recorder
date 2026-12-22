@@ -156,7 +156,7 @@ button, input, select { font: inherit; color: inherit; }
 .btn.icon { width: 36px; padding: 0; }
 .btn.round { width: 36px; height: 36px; border-radius: 50%; padding: 0; flex: 0 0 36px; }
 .btn.round.playing { background: var(--amber); border-color: var(--amber); color: #0b0f14; }
-input[type=text], input[type=number], input[type=time], input[type=date], select { height: 40px; padding: 0 12px; border-radius: var(--radius); border: 1px solid var(--line-2); background: var(--inset); color: var(--text); outline: none; }
+input[type=text], input[type=number], input[type=time], input[type=date], input[type=search], select { height: 40px; padding: 0 12px; border-radius: var(--radius); border: 1px solid var(--line-2); background: var(--inset); color: var(--text); outline: none; }
 input:focus, select:focus { border-color: var(--cyan); }
 input[type=range] { accent-color: var(--amber); width: 100%; }
 input[type=checkbox] { accent-color: var(--amber); width: 18px; height: 18px; }
@@ -423,4 +423,21 @@ html.read-only .wf { cursor: default; }
   .player .title { flex: 1 1 100%; min-width: 0; order: -1; }
   .player .time { min-width: 0; }
   .toast { bottom: 84px; max-width: calc(100vw - 24px); }
+}
+
+/* search */
+.search-box input { width: 220px; }
+.search-box.grow input { width: 100%; }
+.pad { padding: 16px; }
+.hits { display: flex; flex-direction: column; }
+.hit { display: grid; grid-template-columns: 110px 160px minmax(0, 1fr); gap: 12px; align-items: baseline; padding: 10px 16px; border: 0; border-top: 1px solid var(--line-soft); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.hit:hover, .hit:focus-visible { background: var(--line-soft); }
+.hit .when { color: var(--cyan-hi); font-size: 12px; }
+.hit .where { font-size: 13px; color: var(--muted, inherit); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hit .said { overflow-wrap: anywhere; line-height: 1.45; }
+.hit mark { background: color-mix(in srgb, var(--amber, #f5a524) 35%, transparent); color: inherit; border-radius: 2px; }
+@media (max-width: 640px) {
+  .search-box, .search-box input { width: 100%; }
+  .hit { grid-template-columns: 1fr auto; }
+  .hit .said { grid-column: 1 / -1; }
 }
