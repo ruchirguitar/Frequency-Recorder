@@ -287,7 +287,7 @@ async fn search_finds_transcribed_overs() {
     let t = crate::transcribe::Transcript {
         model: "m".into(),
         language: "hi".into(),
-        overs: vec![crate::transcribe::OverText { offset_sec: 4.0, duration_sec: 2.0, text: "नमस्ते, VU22PR यहाँ".into() }],
+        overs: vec![crate::transcribe::OverText { offset_sec: 4.0, duration_sec: 2.0, text: "नमस्ते, VU22PR यहाँ".into(), language: Some("hi".into()) }],
         ..Default::default()
     };
     crate::transcribe::write(&clip, &t).unwrap();
@@ -297,6 +297,7 @@ async fn search_finds_transcribed_overs() {
     assert_eq!((v["total"].as_u64(), v["searched"].as_u64()), (Some(1), Some(1)));
     assert_eq!(v["hits"][0]["path"], "145.400/2026/11/12/145.400_20261112_070201.mp3");
     assert_eq!(v["hits"][0]["offset_sec"], 4.0);
+    assert_eq!(v["hits"][0]["language"], "hi");
     assert_eq!(call_json(&f.app, "GET", "/api/search?q=vu3", None).await.1["total"], 0);
     assert_eq!(call(&f.app, "GET", &format!("/api/search?q={}", "a".repeat(201)), None).await.0, StatusCode::BAD_REQUEST);
 }
@@ -319,7 +320,9 @@ async fn activity_counts_overs_per_frequency() {
     let a = freqs.iter().find(|x| x["freq"] == "145.400").unwrap();
     assert_eq!((a["today"].as_u64(), a["week"].as_u64()), (Some(2), Some(2)));
     assert_eq!(a["daily"].as_array().unwrap().len(), 14);
-    assert_eq!(a["last_heard_unix"].as_f64(), Some(t + 5.0));
+    // serde_json's default float parsing can be off in the last bit, so compare to the millisecond
+    let heard = a["last_heard_unix"].as_f64().unwrap();
+    assert!((heard - (t + 5.0)).abs() < 1e-3, "{heard} vs {}", t + 5.0);
     assert_eq!(call(&f.app, "GET", "/api/activity?utc_offset_min=9999", None).await.0, StatusCode::BAD_REQUEST);
 }
 
@@ -380,6 +383,11 @@ async fn transcription_settings_and_status() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let msg = v.to_string();
     assert!(msg.contains("not one the app offers") && msg.contains("models folder"), "{msg}");
+    station["frequencies"] = json!([{"mhz": 145.4, "language": "ta"}]);
+    let (s, v) = call_json(&f.app, "PUT", "/api/station", Some(station.clone())).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v.to_string().contains("145.400: transcription language"), "{v}");
+    station["frequencies"] = json!([{"mhz": 145.4, "language": "gu"}]);
     station["settings"]["transcribe_language"] = json!("gu");
     station["settings"]["transcribe_model"] = json!("ggml-small.bin");
     assert_eq!(call_json(&f.app, "PUT", "/api/station", Some(station)).await.0, StatusCode::OK);

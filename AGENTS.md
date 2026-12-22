@@ -182,6 +182,16 @@ reason. Test fixtures don't matter.
   kept: SQLite FTS5's unicode61 tokenizer was rejected because it treats
   them as diacritics. UI: a search box on Recordings -> `#/search?q=`; a hit
   plays its recording from that over.
+- Transcription languages (2026-12-21): `Frequency.language` and
+  `Net.language` ("" follows `settings.transcribe_language`);
+  `transcribe::language_for` picks the net's (matched by `safe_name` folder),
+  else the frequency's, else Settings. Hindi and Gujarati get an initial
+  prompt in their own script (`prompt_for`): without it Whisper wrote the
+  Hindi sample in Urdu script (Base) or Latin letters (tiny). On Auto, an over
+  heard as Urdu, or as Hindi/Gujarati in the wrong script, is redone in that
+  language with its prompt (`redo_as`; about twice the time, only then). Each
+  over stores the language heard (`OverText.language`), used as `lang=` in
+  the UI.
 - Help (2026-12-22): `#/help` (the ? in the header), offline, from `HELP` in
   app.js: getting started, dongle and gain, squelch, CTCSS, nets, recordings
   and disk, transcription, other devices, problems (the supervisor's own

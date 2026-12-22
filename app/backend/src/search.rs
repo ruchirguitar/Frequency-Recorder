@@ -29,6 +29,9 @@ pub struct Hit {
     pub offset_sec: f64,
     pub duration_sec: f64,
     pub text: String,
+    /// The language the over was heard in, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -94,6 +97,7 @@ pub fn search(base: &Path, recs: &[Recording], query: &str) -> Results {
                 offset_sec: o.offset_sec,
                 duration_sec: o.duration_sec,
                 text: o.text.clone(),
+                language: o.language.clone(),
             });
         }
     }
@@ -146,7 +150,7 @@ mod tests {
             bytes: 1,
             overs: vec![],
         };
-        let over = |offset: f64, text: &str| OverText { offset_sec: offset, duration_sec: 3.0, text: text.into() };
+        let over = |offset: f64, text: &str| OverText { offset_sec: offset, duration_sec: 3.0, text: text.into(), language: Some("en".into()) };
         let recs = vec![rec("a.mp3", 1000.0, None), rec("Nets/Morning/b.mp3", 2000.0, Some("Morning")), rec("c.mp3", 3000.0, None)];
         std::fs::create_dir_all(base.join("Nets/Morning")).unwrap();
         let write = |p: &str, overs: Vec<OverText>| transcribe::write(&base.join(p), &Transcript { model: "m".into(), language: "auto".into(), overs, ..Default::default() }).unwrap();
@@ -160,6 +164,7 @@ mod tests {
         let at: Vec<(&str, f64)> = r.hits.iter().map(|h| (h.path.as_str(), h.offset_sec)).collect();
         assert_eq!(at, [("Nets/Morning/b.mp3", 20.0), ("Nets/Morning/b.mp3", 2.0), ("a.mp3", 0.0)]);
         assert_eq!(r.hits[0].net.as_deref(), Some("Morning"));
+        assert_eq!(r.hits[0].language.as_deref(), Some("en"));
         assert_eq!(search(base, &recs, "5 by 9").total, 1);
         assert_eq!(search(base, &recs, "  ").total, 0);
         assert_eq!(search(base, &recs, "  ").searched, 2);
