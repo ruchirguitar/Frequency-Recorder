@@ -334,7 +334,7 @@ function viewMonitor(main) {
   main.innerHTML = `<div class="page">
     <div id="banners">${bannerHtml()}</div>
     <section class="panel" aria-label="Waterfall">
-      <div class="panel-head"><h2>Waterfall</h2><span class="muted">Click to add a frequency. Drag a coloured squelch line to set it. Ctrl + wheel zooms.</span>
+      <div class="panel-head"><h2>Waterfall</h2><span class="muted">Click a frequency's coloured bar to hear that moment, or an empty spot to add a frequency. Drag a squelch line to set it. Ctrl + wheel zooms. Pause to scroll back 10 minutes.</span>
         <span class="grow"></span><span class="mono" id="wf-readout" style="color:var(--cyan-hi)"></span>
         <label class="gain rw" for="wf-gain">Gain <input type="range" id="wf-gain" min="0" max="49.6" step="0.1" value="${station.receiver.gain_db}"> <b class="mono" id="wf-gain-text">${station.receiver.gain_db.toFixed(1)} dB</b></label></div>
       ${wfToolsHtml()}
@@ -342,6 +342,7 @@ function viewMonitor(main) {
       <div class="wf" id="wf" style="height:${wfHeight()}px">
         <canvas id="wf-trace" class="wf-trace" aria-hidden="true"></canvas>
         <canvas id="wf-canvas" class="wf-canvas" role="img" aria-label="Waterfall of the receiver's band"></canvas>
+        <canvas id="wf-marks" class="wf-marks" aria-hidden="true"></canvas>
         <div id="wf-markers"></div>
         <div class="wf-cursor hidden" id="wf-cursor"></div>
         <div class="wf-wait" id="wf-wait">Waiting for the receiver…</div>
@@ -367,9 +368,15 @@ function viewMonitor(main) {
 // ---------- waterfall ----------
 
 const WF_MIN = 140, WF_MAX = 900, WF_DEFAULT = 300, WF_AUTO_RANGE_DB = 45, WF_MIN_RANGE_DB = 6;
+// lines kept in the browser: the backend keeps 10 minutes (9000 lines at 15 a second)
+const WF_KEEP = 9000;
 const wf = {
-  history: [], since: 0, meta: null, floor: null, timer: null, lut: null, channels: [],
+  // history[i] is a line of dB values; times[i] when it arrived; opens[i] the channels (Hz) whose squelch was open.
+  // firstSeq is history[0]'s sequence number; serverFirst the oldest the backend still has.
+  history: [], times: [], opens: [], firstSeq: 0, serverFirst: 0, since: 0, meta: null, floor: null, timer: null, lut: null, channels: [],
   peak: null, suppressClick: false, drag: null,
+  // paused: the view stays put while lines keep arriving; back: how many lines the top row is behind the newest
+  paused: false, back: 0, loadingOlder: false, polling: false,
   // per-viewer display settings, kept in this browser
   opts: { auto: true, floor: -95, ceil: -50, contrast: 1, peak: false, lo: 0, hi: 1 },
 };
@@ -452,15 +459,19 @@ function wfRedraw() {
   canvas.height = h;
   const ctx = canvas.getContext("2d");
   const img = ctx.createImageData(canvas.width, h);
-  for (let r = 0; r < h && r < wf.history.length; r++) wfRow(wf.history[wf.history.length - 1 - r], img, r, b0, lv);
+  const top = wf.history.length - 1 - wf.back;
+  for (let r = 0; r < h && top - r >= 0; r++) wfRow(wf.history[top - r], img, r, b0, lv);
   ctx.putImageData(img, 0, 0);
   wfTrace();
   wfMarkers();
+  wfOverlay();
+  if (wf.paused && top - h < 0) wfLoadOlder();
 }
 
 function wfAppend(lines) {
   const canvas = $("#wf-canvas");
   if (!canvas || !lines.length) return;
+  if (wf.paused) return wfShowWhen(); // the view stays where it is
   const [b0, b1] = wfBins();
   if (canvas.width !== b1 - b0 || canvas.height !== canvas.clientHeight) return wfRedraw();
   const ctx = canvas.getContext("2d"), lv = wfLevels();
@@ -470,6 +481,158 @@ function wfAppend(lines) {
   for (let r = 0; r < n; r++) wfRow(lines[lines.length - 1 - r], img, r, b0, lv);
   ctx.putImageData(img, 0, 0);
   wfTrace();
+  wfOverlay();
+}
+
+/** The line shown in canvas row r (0 = top), or -1. */
+function wfIndexAt(r) {
+  const i = wf.history.length - 1 - wf.back - r;
+  return i >= 0 && i < wf.history.length ? i : -1;
+}
+
+/** Whether `freqHz` had its squelch open in line i. */
+const wfOpenAt = (i, freqHz) => i >= 0 && (wf.opens[i] || []).some((hz) => Math.abs(hz - freqHz) < 1000);
+
+function agoText(unix) {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - unix));
+  if (s < 2) return "now";
+  if (s < 60) return `${s} s ago`;
+  return `${Math.floor(s / 60)} min ${s % 60} s ago`;
+}
+
+/** Time labels down the left, and a coloured bar beside each frequency for every moment its squelch was open. */
+function wfOverlay() {
+  const c = $("#wf-marks"), canvas = $("#wf-canvas");
+  if (!c || !canvas || !wf.meta) return;
+  const w = c.clientWidth, h = canvas.height, dpr = window.devicePixelRatio || 1;
+  c.width = w * dpr; c.height = h * dpr;
+  const ctx = c.getContext("2d");
+  ctx.scale(dpr, dpr);
+  const rows = Math.min(h, wf.history.length - wf.back);
+  if (rows <= 0) return;
+
+  // just outside the 12.5 kHz channel, so the bar doesn't cover the signal itself
+  const chanPx = (12500 / ((wf.opts.hi - wf.opts.lo) * wf.meta.sample_rate)) * w;
+  for (const f of station.frequencies) {
+    const pct = wfPct(f.mhz);
+    if (pct < 0 || pct > 100) continue;
+    const x = Math.round((pct / 100) * w + Math.max(4, chanPx / 2 + 3)), hz = f.mhz * 1e6;
+    ctx.fillStyle = freqColour(f);
+    let run = -1;
+    for (let r = 0; r <= rows; r++) {
+      const on = r < rows && wfOpenAt(wfIndexAt(r), hz);
+      if (on && run < 0) run = r;
+      if (!on && run >= 0) { ctx.fillRect(x, run, 3, r - run); run = -1; }
+    }
+  }
+
+  // a label at least every ~70 px, on round times
+  const rate = (station && station.receiver.spectrum_rate) || 15;
+  const step = [5, 10, 15, 30, 60, 120, 300].find((s) => s * rate >= 70) || 300;
+  ctx.font = "10px Cascadia Mono, Consolas, monospace";
+  ctx.textBaseline = "middle";
+  let lastY = -100;
+  for (let r = 1; r < rows; r++) {
+    const newer = wf.times[wfIndexAt(r - 1)], older = wf.times[wfIndexAt(r)];
+    if (!newer || !older || Math.floor(newer / step) === Math.floor(older / step) || r - lastY < 40) continue;
+    const text = clockSec(Math.floor(newer / step) * step);
+    ctx.fillStyle = "rgba(230,237,243,0.10)";
+    ctx.fillRect(0, r, w, 1);
+    ctx.fillStyle = "rgba(11,15,20,0.75)";
+    ctx.fillRect(0, r - 7, ctx.measureText(text).width + 10, 14);
+    ctx.fillStyle = "rgba(230,237,243,0.85)";
+    ctx.fillText(text, 5, r);
+    lastY = r;
+  }
+}
+
+/** The Pause button and what time the paused view shows. */
+function wfShowWhen() {
+  const b = $("#wf-pause"), when = $("#wf-when");
+  if (!b) return;
+  b.setAttribute("aria-pressed", wf.paused);
+  b.textContent = wf.paused ? "Back to live" : "Pause";
+  $("#wf").classList.toggle("paused", wf.paused);
+  const i = wfIndexAt(0);
+  when.textContent = wf.paused && i >= 0 ? `Showing ${clockSec(wf.times[i])} (${agoText(wf.times[i])}). Scroll the waterfall to go back.` : "";
+}
+
+function wfSetPaused(on) {
+  wf.paused = on;
+  if (!on) wf.back = 0;
+  wfShowWhen();
+  wfRedraw();
+}
+
+/** Moves the paused view `rows` lines further back (negative: forward). */
+function wfScrollBack(rows) {
+  if (!wf.history.length) return;
+  if (!wf.paused) { wf.paused = true; }
+  // stop with the oldest line at the bottom, unless the backend has older ones to fetch
+  const h = ($("#wf-canvas") || {}).height || 1;
+  const max = wf.firstSeq > wf.serverFirst ? wf.history.length - 1 : Math.max(0, wf.history.length - h);
+  wf.back = Math.max(0, Math.min(max, wf.back + Math.round(rows)));
+  wfShowWhen();
+  wfRedraw();
+}
+
+/** Fetches older lines from the backend when a paused view nears the oldest one the browser has. */
+async function wfLoadOlder() {
+  if (wf.loadingOlder || !wf.history.length || wf.firstSeq <= wf.serverFirst) return;
+  wf.loadingOlder = true;
+  try {
+    const d = await api(`/api/spectrum?before=${wf.firstSeq}&limit=900`);
+    wf.serverFirst = d.first;
+    if (!d.count || d.start + d.count !== wf.firstSeq || d.bins !== wf.meta.bins || d.centre_hz !== wf.meta.centre_hz) return;
+    wf.history.unshift(...wfDecode(d));
+    wf.times.unshift(...d.times);
+    wf.opens.unshift(...d.open);
+    wf.firstSeq = d.start;
+    wfTrim();
+  } catch { /* try again on the next scroll */ } finally {
+    wf.loadingOlder = false;
+  }
+  if (wf.paused) wfRedraw();
+}
+
+/** Spectrum lines from an /api/spectrum reply: i16 tenths of a dB. */
+function wfDecode(d) {
+  const raw = Uint8Array.from(atob(d.data), (c) => c.charCodeAt(0));
+  const tenths = new Int16Array(raw.buffer);
+  const lines = [];
+  for (let i = 0; i < d.count; i++) {
+    const l = new Float32Array(d.bins);
+    for (let b = 0; b < d.bins; b++) l[b] = tenths[i * d.bins + b] / 10;
+    lines.push(l);
+  }
+  return lines;
+}
+
+function wfTrim() {
+  const extra = wf.history.length - WF_KEEP;
+  if (extra <= 0) return;
+  wf.history.splice(0, extra); wf.times.splice(0, extra); wf.opens.splice(0, extra);
+  wf.firstSeq += extra;
+  wf.back = Math.min(wf.back, Math.max(0, wf.history.length - 1));
+}
+
+function wfClear() {
+  wf.history = []; wf.times = []; wf.opens = []; wf.peak = null; wf.back = 0; wf.paused = false;
+}
+
+/** Plays what was recorded on frequency f at time t, if anything. */
+async function wfPlayAt(f, t, wasOpen) {
+  const want = fmtMhz(f.mhz);
+  let recs;
+  try { recs = (await api(`/api/recordings?from=${t - 6 * 3600}&to=${t + 1}`)).recordings; } catch (e) { toast(e.message, true); return; }
+  for (const rec of recs.filter((r) => r.freq === want)) {
+    const overs = rec.overs.length ? rec.overs : [{ start_unix: rec.start_unix, offset_sec: 0, duration_sec: rec.duration_sec || 0 }];
+    const o = overs.find((x) => t >= x.start_unix - 1 && t <= x.start_unix + x.duration_sec + 1);
+    if (o) return playRecording(rec, Math.max(o.offset_sec, o.offset_sec + (t - o.start_unix) - 1) || 0.01);
+  }
+  toast(wasOpen && Date.now() / 1000 - t < 180
+    ? `${want} at ${clockSec(t)} isn't saved yet: it's still being recorded, or Listen only was on.`
+    : `Nothing was recorded on ${want} at ${clockSec(t)}.`);
 }
 
 /** Trace geometry shared by drawing and squelch-line dragging. */
@@ -495,7 +658,7 @@ function wfSquelchLines(w, h) {
 
 function wfTrace() {
   const c = $("#wf-trace");
-  const line = wf.history[wf.history.length - 1];
+  const line = wf.history[wfIndexAt(0)];
   if (!c || !line || !wf.meta) return;
   const w = c.clientWidth, h = c.clientHeight, dpr = window.devicePixelRatio || 1;
   c.width = w * dpr; c.height = h * dpr;
@@ -583,28 +746,36 @@ function wfGainHint() {
 }
 
 async function wfPoll() {
-  if (route.name !== "monitor" || !$("#wf")) return;
+  // one request at a time: the first one (a screenful of lines) can take longer than the 150 ms between polls
+  if (route.name !== "monitor" || !$("#wf") || wf.polling) return;
+  wf.polling = true;
   try {
-    const d = await api(`/api/spectrum?since=${wf.since}`);
+    const d = await api(`/api/spectrum?since=${wf.since}&limit=900`);
     $("#wf-wait").classList.toggle("hidden", d.live || wf.history.length > 0);
+    wf.serverFirst = d.first;
     if (!d.count) return;
-    const raw = Uint8Array.from(atob(d.data), (c) => c.charCodeAt(0));
-    const all = new Float32Array(raw.buffer);
+    const lines = wfDecode(d);
     const meta = { bins: d.bins, centre_hz: d.centre_hz, sample_rate: d.sample_rate };
     const retuned = !wf.meta || wf.meta.bins !== meta.bins || wf.meta.centre_hz !== meta.centre_hz;
-    if (retuned) { wf.history = []; wf.peak = null; }
+    // lines were missed (the page was away for a while): start again from these
+    const gap = wf.history.length > 0 && d.start !== wf.since;
+    if (retuned || gap) { wfClear(); wfShowWhen(); }
+    if (!wf.history.length) wf.firstSeq = d.start;
     wf.meta = meta;
     wf.since = d.next;
     wf.channels = d.channels;
-    const lines = [];
-    for (let i = 0; i < d.count; i++) lines.push(all.subarray(i * d.bins, (i + 1) * d.bins));
     lines.forEach((l) => { updateFloor(l); updatePeak(l); });
     wf.history.push(...lines);
-    if (wf.history.length > WF_MAX) wf.history.splice(0, wf.history.length - WF_MAX);
+    wf.times.push(...d.times);
+    wf.opens.push(...d.open);
+    if (wf.paused) wf.back += lines.length; // keep the paused view on the same moment
+    wfTrim();
     if (wf.opts.auto) wfShowLevels();
-    retuned ? wfRedraw() : wfAppend(lines);
+    retuned || gap ? wfRedraw() : wfAppend(lines);
     wfGainHint();
-  } catch { /* engine restarting */ }
+  } catch { /* engine restarting */ } finally {
+    wf.polling = false;
+  }
 }
 
 // ----- toolbar -----
@@ -620,6 +791,7 @@ function wfToolsHtml() {
     <div class="grp"><label for="wf-contrast" title="Higher pushes the noise darker so transmissions stand out">Contrast</label>
       <input type="range" id="wf-contrast" min="0.5" max="3" step="0.1" value="${o.contrast}"><b id="wf-contrast-text">${Number(o.contrast).toFixed(1)}×</b></div>
     <div class="grp"><button type="button" class="chip" id="wf-peak" aria-pressed="${o.peak}" title="A faint line that remembers each spot's highest level for a few seconds">Peak hold</button></div>
+    <div class="grp"><button type="button" class="chip" id="wf-pause" aria-pressed="false" title="Stop the waterfall moving so you can look back up to 10 minutes">Pause</button><span id="wf-when" class="muted"></span></div>
     <div class="grp" role="group" aria-label="Zoom">
       <span>Zoom</span>
       <button type="button" class="btn" data-zoom="out" aria-label="Zoom out">−</button>
@@ -704,6 +876,8 @@ function setupWaterfall() {
     wfSaveOpts(); wfTrace();
   });
   $$("[data-zoom]").forEach((b) => b.addEventListener("click", () => wfZoom(b.dataset.zoom)));
+  $("#wf-pause").addEventListener("click", () => wfSetPaused(!wf.paused));
+  wfShowWhen();
   $("#wf-speed").addEventListener("change", (e) => {
     const next = clone(station);
     next.receiver.spectrum_rate = Number(e.target.value);
@@ -719,19 +893,34 @@ function setupWaterfall() {
   });
   $(".gain").addEventListener("click", (e) => e.stopPropagation());
 
-  // cursor readout
+  // cursor readout: frequency, and over the waterfall the level and time under the pointer
   box.addEventListener("mousemove", (e) => {
     if (!wf.meta) return;
     const r = box.getBoundingClientRect();
     cursor.classList.remove("hidden");
     cursor.style.left = `${e.clientX - r.left}px`;
-    readout.textContent = `${wfFreqAt(e.clientX).toFixed(4)} MHz`;
+    const mhz = wfFreqAt(e.clientX);
+    const at = wfRowAt(e.clientY);
+    let text = `${mhz.toFixed(4)} MHz`;
+    if (at.i >= 0) {
+      const bin = Math.max(0, Math.min(wf.meta.bins - 1, Math.floor(((mhz * 1e6 - wfLowHz()) / wf.meta.sample_rate) * wf.meta.bins)));
+      text += ` · ${Math.round(wf.history[at.i][bin])} dB · ${clockSec(wf.times[at.i])} (${agoText(wf.times[at.i])})`;
+      const near = station.frequencies.find((f) => Math.abs(f.mhz - mhz) < 0.01);
+      if (near && wfOpenAt(at.i, near.mhz * 1e6)) text += ` · click to hear ${fmtMhz(near.mhz)}`;
+    }
+    readout.textContent = text;
   });
   box.addEventListener("mouseleave", () => { cursor.classList.add("hidden"); readout.textContent = ""; });
 
-  // Ctrl + wheel zooms around the cursor
+  // Ctrl + wheel zooms around the cursor; while paused, the wheel goes back and forward in time
   box.addEventListener("wheel", (e) => {
-    if (!e.ctrlKey || !wf.meta) return;
+    if (!wf.meta) return;
+    if (!e.ctrlKey && wf.paused) {
+      e.preventDefault();
+      wfScrollBack(e.deltaY * (e.deltaMode === 1 ? 20 : 1));
+      return;
+    }
+    if (!e.ctrlKey) return;
     e.preventDefault();
     const r = box.getBoundingClientRect();
     wfZoom(e.deltaY < 0 ? "in" : "out", wf.opts.lo + ((e.clientX - r.left) / r.width) * (wf.opts.hi - wf.opts.lo));
@@ -752,7 +941,7 @@ function setupWaterfall() {
       wf.drag = { kind: "squelch", id: hit.f.id, noise: hit.ch.noise_db };
       trace.classList.add("dragging");
     } else {
-      wf.drag = { kind: "pan", x: e.clientX, lo: wf.opts.lo, hi: wf.opts.hi, moved: false };
+      wf.drag = { kind: "pan", x: e.clientX, y: e.clientY, back: wf.back, lo: wf.opts.lo, hi: wf.opts.hi, moved: false };
     }
     box.setPointerCapture(e.pointerId);
   });
@@ -768,8 +957,14 @@ function setupWaterfall() {
       wf.suppressClick = true;
       return;
     }
-    const dx = e.clientX - d.x;
-    if (Math.abs(dx) > 4) d.moved = true;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) d.moved = true;
+    // paused: dragging up goes back in time (useful on touch screens)
+    if (d.moved && wf.paused && Math.abs(dy) > Math.abs(dx)) {
+      wf.back = d.back;
+      wfScrollBack(-dy);
+      return;
+    }
     if (d.moved && d.hi - d.lo < 1) {
       box.classList.add("panning");
       const shift = (-dx / box.clientWidth) * (d.hi - d.lo);
@@ -797,9 +992,13 @@ function setupWaterfall() {
   box.addEventListener("pointercancel", endDrag);
 
   box.addEventListener("click", (e) => {
-    if (!wf.meta || wf.suppressClick || client.read_only) { wf.suppressClick = false; return; }
+    if (!wf.meta || wf.suppressClick) { wf.suppressClick = false; return; }
     const mhz = wfFreqAt(e.clientX);
     const near = station.frequencies.find((f) => Math.abs(f.mhz - mhz) < 0.01);
+    // on the waterfall itself, a frequency's column plays what was recorded at that moment
+    const at = wfRowAt(e.clientY);
+    if (near && at.i >= 0) { wfPlayAt(near, wf.times[at.i], wfOpenAt(at.i, near.mhz * 1e6)); return; }
+    if (client.read_only) return;
     if (near) { location.hash = `#/frequency/${encodeURIComponent(near.id)}`; return; }
     location.hash = `#/frequency/new?mhz=${(Math.round(mhz / 0.0125) * 0.0125).toFixed(4)}`;
   });
@@ -826,7 +1025,16 @@ function setupWaterfall() {
   });
 }
 
-window.addEventListener("resize", () => { if (route.name === "monitor") wfTrace(); });
+window.addEventListener("resize", () => { if (route.name === "monitor") { wfTrace(); wfOverlay(); } });
+
+/** The waterfall line under a pointer's clientY, or { i: -1 } over the trace. */
+function wfRowAt(clientY) {
+  const canvas = $("#wf-canvas");
+  if (!canvas) return { i: -1 };
+  const r = canvas.getBoundingClientRect();
+  const y = clientY - r.top;
+  return { i: y < 0 || y >= r.height ? -1 : wfIndexAt(Math.floor((y / r.height) * canvas.height)) };
+}
 
 function tileHtml(f) {
   const mode = f.modulation === "am" ? "AM" : "FM";
@@ -1033,7 +1241,8 @@ const HELP = [
       <li><b>Weak stations missed?</b> Lower it a step.</li>
       <li><b>0</b> is always open: the frequency records constantly.</li>
     </ul>
-    <p>On the waterfall, each frequency's squelch is the coloured line; you can drag it. The dot is the signal level and turns amber when it opens the squelch. Squelch changes apply at once, without interrupting a recording.</p>`],
+    <p>On the waterfall, each frequency's squelch is the coloured line; you can drag it. The dot is the signal level and turns amber when it opens the squelch. Squelch changes apply at once, without interrupting a recording.</p>
+    <p><b>Looking back.</b> The coloured bar beside each frequency on the waterfall marks the times it was on air. Click the waterfall there to hear that moment. Press <i>Pause</i> to stop the waterfall moving, then scroll it (or drag it up and down) to go back up to 10 minutes. <i>Back to live</i> starts it moving again.</p>`],
   ["ctcss", "CTCSS tones and hum", `
     <p>Some stations send a low tone (CTCSS) under their voice. In a frequency's settings:</p>
     <ul>

@@ -279,6 +279,29 @@ async fn other_devices_need_the_password() {
 }
 
 #[tokio::test]
+async fn spectrum_sends_times_open_channels_and_pages_back() {
+    use base64::Engine;
+    use crate::spectrum::{ChannelLevel, Line};
+    let f = fixture();
+    let ch = |open| ChannelLevel { freq_hz: 145_400_000, noise_db: -90.0, threshold_db: -80.0, signal_db: -60.0, open };
+    for i in 0..5 {
+        f.app.spectrum.push(Line { centre_hz: 145_300_000, sample_rate: 2_400_000, db: vec![-90.25, -12.0 - i as f32], channels: vec![ch(i == 4)], at_unix: 1000.0 + i as f64 });
+    }
+    let (s, v) = call_json(&f.app, "GET", "/api/spectrum?limit=2", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!((v["start"].as_u64(), v["first"].as_u64(), v["next"].as_u64(), v["count"].as_u64()), (Some(3), Some(0), Some(5), Some(2)));
+    assert_eq!(v["times"], json!([1003.0, 1004.0]));
+    assert_eq!(v["open"], json!([[], [145_400_000]]));
+    let raw = base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap()).unwrap();
+    let tenths: Vec<i16> = raw.chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    assert_eq!(tenths, [-903, -150, -903, -160], "tenths of a dB, rounded");
+
+    let (_, older) = call_json(&f.app, "GET", "/api/spectrum?before=3&limit=10", None).await;
+    assert_eq!((older["start"].as_u64(), older["count"].as_u64()), (Some(0), Some(3)));
+    assert_eq!(older["times"], json!([1000.0, 1001.0, 1002.0]));
+}
+
+#[tokio::test]
 async fn search_finds_transcribed_overs() {
     let f = fixture();
     let clip = f.dir.path().join("rec/145.400/2026/11/12/145.400_20261112_070201.mp3");

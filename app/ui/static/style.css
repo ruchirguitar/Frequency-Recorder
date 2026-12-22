@@ -205,6 +205,10 @@ input.invalid { border-color: var(--red); }
 .wf .marker .flag { position: absolute; top: 6px; left: 6px; white-space: nowrap; padding: 2px 7px; border-radius: 6px; background: rgba(11, 15, 20, 0.85); border: 1px solid var(--cyan); font-family: var(--mono); font-size: 11px; color: var(--cyan-hi); }
 .wf .marker.on { border-left: 2px solid var(--amber); }
 .wf .marker.on .flag { border-color: var(--amber); color: var(--amber-hi); }
+.wf-marks { position: absolute; left: 0; right: 0; top: 72px; bottom: 0; width: 100%; height: calc(100% - 72px); pointer-events: none; }
+.wf.paused { touch-action: none; }
+#wf-pause[aria-pressed="true"] { border-color: var(--amber); color: var(--amber-hi); }
+#wf-when { font-size: 12px; }
 .wf-cursor { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(139, 232, 250, 0.6); pointer-events: none; }
 .wf-wait { position: absolute; inset: 72px 0 0 0; display: flex; align-items: center; justify-content: center; color: var(--muted); pointer-events: none; }
 .wf-resize { display: flex; align-items: center; justify-content: center; height: 14px; margin: 0 16px; border: 1px solid var(--line-soft); border-radius: 0 0 var(--radius) var(--radius); background: var(--panel-2); cursor: ns-resize; touch-action: none; }

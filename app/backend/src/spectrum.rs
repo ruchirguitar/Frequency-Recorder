@@ -6,8 +6,11 @@ use std::net::UdpSocket;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// About 40 s at 15 lines a second.
-pub const MAX_LINES: usize = 600;
+/// How far back the waterfall can be scrolled.
+pub const MAX_AGE_SEC: f64 = 600.0;
+/// A cap on top of the age, for the fastest speeds: 10 minutes at 15 lines a
+/// second, about 18 MB.
+pub const MAX_LINES: usize = 9000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -15,6 +18,8 @@ pub struct Line {
     pub sample_rate: u32,
     pub db: Vec<f32>,
     pub channels: Vec<ChannelLevel>,
+    /// When the app received it (Unix seconds); 0 until then.
+    pub at_unix: f64,
 }
 
 /// A channel's squelch as the engine sees it, in the line's dB scale.
@@ -59,7 +64,7 @@ pub fn parse_packet(p: &[u8]) -> Option<Line> {
             channels.push(ChannelLevel { freq_hz: u32_at(c), noise_db: f32_at(c + 4), threshold_db: f32_at(c + 8), signal_db: f32_at(c + 12), open: p[c + 16] != 0 });
         }
     }
-    Some(Line { centre_hz: u32_at(8), sample_rate: u32_at(12), db, channels })
+    Some(Line { centre_hz: u32_at(8), sample_rate: u32_at(12), db, channels, at_unix: 0.0 })
 }
 
 #[derive(Default)]
@@ -77,12 +82,28 @@ impl Store {
             self.first_seq += self.lines.len() as u64;
             self.lines.clear();
         }
+        let oldest = line.at_unix - MAX_AGE_SEC;
         self.lines.push_back(line);
-        if self.lines.len() > MAX_LINES {
+        while self.lines.len() > MAX_LINES || self.lines.front().is_some_and(|l| l.at_unix < oldest) {
             self.lines.pop_front();
             self.first_seq += 1;
         }
         self.last_at = Some(Instant::now());
+    }
+
+    /// Lines with sequence numbers in [from, to), clipped to what's kept.
+    fn range(&self, from: u64, to: u64) -> Update {
+        let next = self.next_seq();
+        let from = from.max(self.first_seq).min(next);
+        let to = to.min(next).max(from);
+        let skip = (from - self.first_seq) as usize;
+        Update {
+            lines: self.lines.iter().skip(skip).take((to - from) as usize).cloned().collect(),
+            start: from,
+            first: self.first_seq,
+            next,
+            live: self.last_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)),
+        }
     }
 
     fn next_seq(&self) -> u64 {
@@ -90,9 +111,14 @@ impl Store {
     }
 }
 
-/// What the UI gets: the lines after `since`, oldest first.
+/// What the UI gets: a run of lines, oldest first.
 pub struct Update {
     pub lines: Vec<Line>,
+    /// Sequence number of lines[0].
+    pub start: u64,
+    /// The oldest sequence number still kept, for scrolling back.
+    pub first: u64,
+    /// The sequence number the next line will get.
     pub next: u64,
     pub live: bool,
 }
@@ -116,7 +142,8 @@ impl SpectrumFeed {
                         loop {
                             match sock.recv(&mut buf) {
                                 Ok(n) => {
-                                    if let Some(line) = parse_packet(&buf[..n]) {
+                                    if let Some(mut line) = parse_packet(&buf[..n]) {
+                                        line.at_unix = now_unix();
                                         store.lock().unwrap().push(line);
                                     }
                                 }
@@ -132,17 +159,26 @@ impl SpectrumFeed {
             .clone()
     }
 
-    pub fn since(&self, since: u64) -> Update {
+    /// The lines after `since`, at most the newest `limit` of them.
+    pub fn since(&self, since: u64, limit: usize) -> Update {
         let s = self.store.lock().unwrap();
         let next = s.next_seq();
-        let skip = since.saturating_sub(s.first_seq).min(s.lines.len() as u64) as usize;
-        Update { lines: s.lines.iter().skip(skip).cloned().collect(), next, live: s.last_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) }
+        s.range(since.max(next.saturating_sub(limit as u64)), next)
+    }
+
+    /// Up to `limit` lines just before `before`, for scrolling back.
+    pub fn before(&self, before: u64, limit: usize) -> Update {
+        self.store.lock().unwrap().range(before.saturating_sub(limit as u64), before)
     }
 
     #[cfg(test)]
-    fn push(&self, line: Line) {
+    pub(crate) fn push(&self, line: Line) {
         self.store.lock().unwrap().push(line);
     }
+}
+
+fn now_unix() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 #[cfg(test)]
@@ -179,31 +215,63 @@ mod tests {
     #[test]
     fn parses_engine_packets() {
         let line = parse_packet(&packet(145_300_000, &[-50.0, -60.5])).unwrap();
-        assert_eq!(line, Line { centre_hz: 145_300_000, sample_rate: 2_560_000, db: vec![-50.0, -60.5], channels: vec![] });
+        assert_eq!(line, Line { centre_hz: 145_300_000, sample_rate: 2_560_000, db: vec![-50.0, -60.5], channels: vec![], at_unix: 0.0 });
         assert!(parse_packet(b"nope").is_none());
         let mut short = packet(1, &[1.0, 2.0]);
         short.pop();
         assert!(parse_packet(&short).is_none());
     }
 
+    fn line(centre: u32, at: f64) -> Line {
+        Line { centre_hz: centre, sample_rate: 1, db: vec![0.0; 4], channels: vec![], at_unix: at }
+    }
+
     #[test]
     fn keeps_recent_lines_and_resets_on_retune() {
         let feed = SpectrumFeed::default();
-        let line = |c: u32| Line { centre_hz: c, sample_rate: 1, db: vec![0.0; 4], channels: vec![] };
-        for _ in 0..(MAX_LINES + 10) {
-            feed.push(line(1));
+        for i in 0..(MAX_LINES + 10) {
+            feed.push(line(1, 1000.0 + i as f64 * 0.01));
         }
-        let u = feed.since(0);
+        let u = feed.since(0, usize::MAX);
         assert_eq!(u.lines.len(), MAX_LINES);
-        assert_eq!(u.next, MAX_LINES as u64 + 10);
+        assert_eq!((u.start, u.first, u.next), (10, 10, MAX_LINES as u64 + 10));
         assert!(u.live);
-        assert_eq!(feed.since(u.next - 3).lines.len(), 3);
-        assert!(feed.since(u.next).lines.is_empty());
+        assert_eq!(feed.since(u.next - 3, usize::MAX).lines.len(), 3);
+        assert!(feed.since(u.next, usize::MAX).lines.is_empty());
 
-        feed.push(line(2));
-        let u2 = feed.since(u.next);
+        feed.push(line(2, 1100.0));
+        let u2 = feed.since(u.next, usize::MAX);
         assert_eq!(u2.lines.len(), 1, "only the line after the retune");
         assert_eq!(u2.lines[0].centre_hz, 2);
+        assert_eq!(u2.first, u2.start);
+    }
+
+    #[test]
+    fn keeps_ten_minutes() {
+        let feed = SpectrumFeed::default();
+        for i in 0..700 {
+            feed.push(line(1, 1000.0 + i as f64)); // one a second
+        }
+        let u = feed.since(0, usize::MAX);
+        assert_eq!(u.lines.len(), 601, "lines up to 600 s older than the newest");
+        assert_eq!(u.lines[0].at_unix, 1099.0);
+        assert_eq!(u.first, 99);
+    }
+
+    #[test]
+    fn pages_newest_first_then_back() {
+        let feed = SpectrumFeed::default();
+        for i in 0..100 {
+            feed.push(line(1, 1000.0 + i as f64 * 0.1));
+        }
+        let latest = feed.since(0, 30);
+        assert_eq!((latest.start, latest.lines.len(), latest.next), (70, 30, 100), "a first look gets only the newest");
+        let older = feed.before(latest.start, 50);
+        assert_eq!((older.start, older.lines.len()), (20, 50));
+        let oldest = feed.before(older.start, 50);
+        assert_eq!((oldest.start, oldest.lines.len(), oldest.first), (0, 20, 0), "clipped at the oldest kept");
+        assert!(feed.before(0, 50).lines.is_empty());
+        assert_eq!(feed.since(95, 30).lines.len(), 5, "normal polling isn't cut");
     }
 
     #[test]
@@ -215,11 +283,13 @@ mod tests {
         assert_eq!(feed.ensure_listening(port), None);
         UdpSocket::bind("127.0.0.1:0").unwrap().send_to(&packet(7, &[1.0]), ("127.0.0.1", port)).unwrap();
         for _ in 0..50 {
-            if feed.since(0).next == 1 {
+            if feed.since(0, 10).next == 1 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(feed.since(0).lines[0].centre_hz, 7);
+        let got = &feed.since(0, 10).lines[0];
+        assert_eq!(got.centre_hz, 7);
+        assert!((got.at_unix - now_unix()).abs() < 5.0, "stamped when received");
     }
 }
