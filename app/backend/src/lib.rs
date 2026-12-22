@@ -56,6 +56,7 @@ pub struct AppState {
     pub live: live::LiveAudioManager,
     pub spectrum: spectrum::SpectrumFeed,
     pub supervisor: Mutex<supervisor::SupervisorState>,
+    pub index: recordings::Index,
     station: Mutex<Station>,
     /// Set when station.json couldn't be read at start.
     setup_warning: Option<String>,
@@ -169,6 +170,7 @@ impl AppState {
             live: live::LiveAudioManager::default(),
             spectrum: Default::default(),
             supervisor: Mutex::new(Default::default()),
+            index: Default::default(),
             station: Mutex::new(station),
             setup_warning,
             recording_enabled: Mutex::new(prefs.recording_enabled),
@@ -432,7 +434,8 @@ struct RecordingsQuery {
 async fn list_recordings(State(app): State<Shared>, Query(q): Query<RecordingsQuery>) -> ApiResult {
     let base = app.recordings_dir();
     let b = base.clone();
-    let mut recs = blocking(move || recordings::scan(&b)).await?;
+    let a = app.clone();
+    let mut recs = blocking(move || a.index.scan(&b)).await?;
     recs.retain(|r| q.from.map_or(true, |f| r.start_unix >= f) && q.to.map_or(true, |t| r.start_unix < t));
     if let Some(limit) = q.limit {
         recs.truncate(limit);
@@ -463,7 +466,7 @@ async fn search_transcripts(State(app): State<Shared>, Query(q): Query<SearchQue
         return Err(bad_request("The search is too long."));
     }
     let base = app.recordings_dir();
-    let results = blocking(move || search::search_folder(&base, &query)).await?;
+    let results = blocking(move || search::search(&base, &app.index.scan(&base), &query)).await?;
     Ok(Json(serde_json::to_value(results).unwrap()))
 }
 
@@ -483,7 +486,7 @@ async fn get_activity(State(app): State<Shared>, Query(q): Query<ActivityQuery>)
     let freqs: Vec<(String, String)> = app.station().frequencies.iter().map(|f| (station::fmt_mhz(f.mhz), f.name.clone())).collect();
     let base = app.recordings_dir();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    let summary = blocking(move || activity::summarize(&recordings::scan(&base), &freqs, now, offset * 60, days)).await?;
+    let summary = blocking(move || activity::summarize(&app.index.scan(&base), &freqs, now, offset * 60, days)).await?;
     Ok(Json(json!({"utc_offset_min": offset, "frequencies": summary})))
 }
 

@@ -7,7 +7,9 @@
 
 use crate::station::NETS_DIR;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -57,10 +59,6 @@ pub fn read_segments(text: &str) -> (Vec<Over>, Option<i64>) {
         overs.push(Over { start_unix: unix, offset_sec: start, duration_sec: (end - start).max(0.0) });
     }
     (overs, freq_hz)
-}
-
-fn mtime_unix(meta: &std::fs::Metadata) -> f64 {
-    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 fn walk(dir: &Path, ending: &str, out: &mut Vec<PathBuf>) {
@@ -131,32 +129,132 @@ fn relative(base: &Path, path: &Path) -> String {
     path.strip_prefix(base).unwrap_or(path).components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
 }
 
-/// Every finished recording under `base`, newest first. Files the engine is
-/// still writing end in .tmp and are not listed.
-pub fn scan(base: &Path) -> Vec<Recording> {
-    let mut files = Vec::new();
-    walk(base, ".mp3", &mut files);
-    let mut out: Vec<Recording> = files
-        .into_iter()
-        .filter_map(|path| {
-            let meta = std::fs::metadata(&path).ok()?;
-            let rel = relative(base, &path);
-            let mut parts = rel.split('/');
-            let top = parts.next().unwrap_or_default().to_string();
-            let (overs, freq_hz) = std::fs::read_to_string(segment_log_for(&path)).map(|t| read_segments(&t)).unwrap_or_default();
-            let (freq, net) = if top == NETS_DIR {
-                let name = parts.next().unwrap_or_default().to_string();
-                (freq_hz.map(|hz| crate::station::fmt_mhz(hz as f64 / 1e6)).unwrap_or_default(), Some(name))
-            } else {
-                (top, None)
-            };
-            let duration = overs.last().map(|o| o.offset_sec + o.duration_sec);
-            let start = overs.first().map(|o| o.start_unix).unwrap_or_else(|| mtime_unix(&meta) - duration.unwrap_or(0.0));
-            Some(Recording { path: rel, freq, net, start_unix: start, duration_sec: duration, bytes: meta.len(), overs })
-        })
-        .collect();
-    out.sort_by(|a, b| b.start_unix.partial_cmp(&a.start_unix).unwrap_or(std::cmp::Ordering::Equal));
-    out
+/// Size and modified time: when neither changed, neither did the file.
+type Stamp = (u64, Option<SystemTime>);
+
+/// An mp3 as the folder listing shows it, with its segment log's stamp.
+struct Found {
+    path: PathBuf,
+    mp3: Stamp,
+    log: Option<Stamp>,
+}
+
+/// Lists every mp3 under `dir` from the folder listings alone, which on Windows
+/// carry size and time: no file is opened.
+fn list(dir: &Path, out: &mut Vec<Found>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut mp3s = Vec::new();
+    let mut logs = HashMap::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            list(&path, out);
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let (is_mp3, is_log) = (name.ends_with(".mp3"), name.ends_with(".segments.tsv"));
+        if !is_mp3 && !is_log {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let stamp = (meta.len(), meta.modified().ok());
+        if is_mp3 {
+            mp3s.push((path, stamp));
+        } else {
+            logs.insert(path, stamp);
+        }
+    }
+    out.extend(mp3s.into_iter().map(|(path, mp3)| {
+        let log = logs.get(&segment_log_for(&path)).copied();
+        Found { path, mp3, log }
+    }));
+}
+
+fn read_recording(base: &Path, f: &Found) -> Recording {
+    let rel = relative(base, &f.path);
+    let mut parts = rel.split('/');
+    let top = parts.next().unwrap_or_default().to_string();
+    let (overs, freq_hz) = f.log.and_then(|_| std::fs::read_to_string(segment_log_for(&f.path)).ok()).map(|t| read_segments(&t)).unwrap_or_default();
+    let (freq, net) = if top == NETS_DIR {
+        let name = parts.next().unwrap_or_default().to_string();
+        (freq_hz.map(|hz| crate::station::fmt_mhz(hz as f64 / 1e6)).unwrap_or_default(), Some(name))
+    } else {
+        (top, None)
+    };
+    let duration = overs.last().map(|o| o.offset_sec + o.duration_sec);
+    let (bytes, modified) = f.mp3;
+    let ended = modified.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let start = overs.first().map(|o| o.start_unix).unwrap_or(ended - duration.unwrap_or(0.0));
+    Recording { path: rel, freq, net, start_unix: start, duration_sec: duration, bytes, overs }
+}
+
+/// Remembers the recordings already read, so a scan opens only the segment
+/// logs that are new or changed. Opening thousands of small files is what
+/// takes the time, the more so with a virus scanner looking at each.
+#[derive(Default)]
+pub struct Index {
+    known: Mutex<Known>,
+}
+
+#[derive(Default)]
+struct Known {
+    base: PathBuf,
+    recordings: HashMap<PathBuf, (Stamp, Option<Stamp>, Recording)>,
+    /// Segment logs opened so far, for tests.
+    reads: usize,
+}
+
+impl Index {
+    /// Every finished recording under `base`, newest first. Files the engine is
+    /// still writing end in .tmp and are not listed.
+    pub fn scan(&self, base: &Path) -> Vec<Recording> {
+        // held throughout, so callers arriving during the first, slow scan share it.
+        // A panic can't leave it half updated in a way that matters: it's only a cache.
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        if known.base != base {
+            known.base = base.to_path_buf();
+            known.recordings.clear();
+        }
+        let mut found = Vec::new();
+        list(base, &mut found);
+
+        let mut old = std::mem::take(&mut known.recordings);
+        let mut now = HashMap::with_capacity(found.len());
+        let mut unread = Vec::new();
+        for f in found {
+            match old.remove(&f.path) {
+                Some(k) if k.0 == f.mp3 && k.1 == f.log => {
+                    now.insert(f.path, k);
+                }
+                _ => unread.push(f),
+            }
+        }
+        known.reads += unread.iter().filter(|f| f.log.is_some()).count();
+        for (f, rec) in read_all(base, unread) {
+            now.insert(f.path, (f.mp3, f.log, rec));
+        }
+        let mut out: Vec<Recording> = now.values().map(|(_, _, r)| r.clone()).collect();
+        known.recordings = now;
+        drop(known);
+        out.sort_by(|a, b| b.start_unix.total_cmp(&a.start_unix).then_with(|| a.path.cmp(&b.path)));
+        out
+    }
+}
+
+/// Reads on a few threads when there are many, as on the first scan.
+fn read_all(base: &Path, files: Vec<Found>) -> Vec<(Found, Recording)> {
+    const THREADS: usize = 4;
+    let read = |part: Vec<Found>| part.into_iter().map(|f| { let r = read_recording(base, &f); (f, r) }).collect::<Vec<_>>();
+    if files.len() < 100 {
+        return read(files);
+    }
+    let size = files.len().div_ceil(THREADS);
+    let mut files = files.into_iter();
+    let parts: Vec<Vec<Found>> = (0..THREADS).map(|_| files.by_ref().take(size).collect()).collect();
+    std::thread::scope(|s| {
+        let threads: Vec<_> = parts.into_iter().map(|p| s.spawn(move || read(p))).collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
+    })
 }
 
 pub fn total_bytes(base: &Path) -> u64 {
@@ -228,6 +326,10 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    fn scan(base: &Path) -> Vec<Recording> {
+        Index::default().scan(base)
+    }
+
     const TSV: &str = "start_sec\tend_sec\tstart_unix\tstart_utc\tfrequency_hz\n0.000\t3.125\t1794431093.912\t2026-11-11T21:04:53.912Z\t145400000\n3.525\t6.150\t1794431095.829\t2026-11-11T21:04:55.829Z\t145400000\n";
 
     fn write(path: &Path, text: &str) {
@@ -268,6 +370,41 @@ mod tests {
         assert_eq!(clip.overs.len(), 2);
         assert_eq!(clip.duration_sec, Some(6.150));
         assert_eq!(clip.bytes, 3);
+    }
+
+    #[test]
+    fn the_index_only_reads_what_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let day = base.join("145.400/2026/11/12");
+        let name = |i: usize| format!("145.400_20261112_{i:06}");
+        for i in 0..250 {
+            write(&day.join(format!("{}.mp3", name(i))), "x");
+            write(&day.join(format!("{}.segments.tsv", name(i))), TSV);
+        }
+        let index = Index::default();
+        let reads = || index.known.lock().unwrap().reads;
+        let first = index.scan(base);
+        assert_eq!((first.len(), reads()), (250, 250));
+        assert!(first.iter().all(|r| r.overs.len() == 2));
+        assert_eq!(index.scan(base), first);
+        assert_eq!(reads(), 250, "nothing changed: nothing is opened");
+
+        // one new, one deleted, one whose segment log arrives after its mp3
+        write(&day.join("145.400_20261112_200000.mp3"), "new");
+        std::fs::remove_file(day.join(format!("{}.mp3", name(0)))).unwrap();
+        let recs = index.scan(base);
+        assert_eq!((recs.len(), reads()), (250, 250));
+        let new = |recs: &[Recording]| recs.iter().find(|r| r.path.ends_with("_200000.mp3")).unwrap().overs.len();
+        assert_eq!(new(&recs), 0);
+        write(&day.join("145.400_20261112_200000.segments.tsv"), TSV);
+        let recs = index.scan(base);
+        assert_eq!((new(&recs), reads()), (2, 251));
+
+        // another folder, inside this one: paths are relative to it
+        let recs = index.scan(&base.join("145.400"));
+        assert_eq!(recs.len(), 250);
+        assert!(recs[0].path.starts_with("2026/"));
     }
 
     #[test]

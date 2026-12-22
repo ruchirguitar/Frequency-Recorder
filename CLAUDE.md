@@ -232,6 +232,10 @@ reason. Test fixtures don't matter.
   noise): words wrong out of 21, raw vs denoised, 7/6 at 20 dB, 7/8 at 10 dB,
   9/9 at 5 dB, 10/9 at 0 dB. No clear gain, so it stays off; worth trying
   on real weak-signal FM recordings. Transcripts record `denoised`.
+- Recordings index (2026-12-22): `recordings::Index` (`AppState.index`) keeps
+  every recording read so far in memory. `scan` still lists the folders each
+  time, so files changed outside the app are noticed, but opens only segment
+  logs whose size or time changed. Use it rather than reading the folder again.
 - Recordings shows a day summary (overs, time on air, per frequency, nets).
 - Activity (2026-12-21): `activity.rs` counts overs (segment-log starts;
   a clip without a log counts once) per frequency by local day and hour.
