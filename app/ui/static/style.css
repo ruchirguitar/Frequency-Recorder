@@ -290,6 +290,9 @@ input.invalid { border-color: var(--red); }
 .model-act { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dl-bar { position: relative; width: 140px; height: 8px; border-radius: 4px; background: var(--inset); border: 1px solid var(--line); overflow: hidden; }
 .dl-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--amber); transition: width 0.3s; }
+.dl-bar.busy i { width: 30%; animation: busy 1.4s ease-in-out infinite alternate; }
+@keyframes busy { from { left: 0; } to { left: 70%; } }
+.tx.job { flex-direction: row; align-items: center; gap: 10px; }
 .tx { display: flex; flex-direction: column; gap: 4px; padding: 8px 16px 12px 70px; border-bottom: 1px solid var(--line-soft); font-size: 14px; line-height: 1.45; }
 .net-card .tx { padding: 0; border: 0; }
 .tx p { margin: 0; display: flex; gap: 10px; align-items: baseline; }
@@ -341,7 +344,7 @@ details summary { cursor: pointer; color: var(--text-2); }
 .pill.rec .dot { background: var(--rec); animation: blink 1.2s ease-in-out infinite; }
 .pill.idle .dot { background: var(--faint); }
 @keyframes blink { 50% { opacity: 0.25; } }
-@media (prefers-reduced-motion: reduce) { .pill.rec .dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pill.rec .dot, .dl-bar.busy i { animation: none; } }
 .tile.rec { border-color: var(--rec-line); }
 .tile .state.rec { color: var(--rec); }
 .tile .state.rec::before { content: "● "; }
