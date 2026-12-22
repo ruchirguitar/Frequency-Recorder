@@ -569,6 +569,26 @@ struct SpectrumQuery {
 
 /// Waterfall lines as one base64 block of little-endian i16 tenths of a dB,
 /// with each line's time and which channels' squelch was open.
+/// How the waterfall is shown (zoom, levels, colours), shared by every device that opens the app.
+/// The UI owns its fields; the backend only keeps it, as a small JSON object.
+const VIEW_MAX_BYTES: usize = 4096;
+
+async fn get_view(State(app): State<Shared>) -> ApiResult {
+    let v: Value = read_json(&app.paths.data_dir.join("view.json"));
+    Ok(Json(if v.is_object() { v } else { json!({}) }))
+}
+
+async fn put_view(State(app): State<Shared>, Json(v): Json<Value>) -> ApiResult {
+    if !v.is_object() {
+        return Err(bad_request("The view must be a JSON object."));
+    }
+    if v.to_string().len() > VIEW_MAX_BYTES {
+        return Err(bad_request("The view is too large."));
+    }
+    write_json(&app.paths.data_dir.join("view.json"), &v).map_err(internal)?;
+    Ok(Json(v))
+}
+
 async fn get_spectrum(State(app): State<Shared>, Query(q): Query<SpectrumQuery>) -> ApiResult {
     if let Some(err) = app.spectrum.ensure_listening(station::SPECTRUM_PORT) {
         return Err(bad_request(format!("Could not listen for the spectrum: {err}")));
@@ -630,6 +650,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/live/:port/chunk", get(live_chunk))
         .route("/api/engine/log", get(engine_log))
         .route("/api/spectrum", get(get_spectrum))
+        .route("/api/view", get(get_view).put(put_view))
         .route("/api/remote", get(get_remote))
         .route("/api/remote/password", post(post_remote_password))
         .route("/audio/*relpath", get(serve_audio))

@@ -348,6 +348,7 @@ function viewMonitor(main) {
         <div class="wf-wait" id="wf-wait">Waiting for the receiver…</div>
       </div>
       <div class="wf-resize" id="wf-resize" role="separator" aria-orientation="horizontal" aria-label="Resize the waterfall" tabindex="0"><span></span></div>
+      <div class="band-plan" id="band-plan" aria-label="Band plan"></div>
       <div class="band-scale" id="band-scale"></div>
     </section>
     <section class="tiles" aria-label="Frequencies">
@@ -377,17 +378,80 @@ const wf = {
   peak: null, suppressClick: false, drag: null,
   // paused: the view stays put while lines keep arriving; back: how many lines the top row is behind the newest
   paused: false, back: 0, loadingOlder: false, polling: false,
-  // per-viewer display settings, kept in this browser
-  opts: { auto: true, floor: -95, ceil: -50, contrast: 1, peak: false, lo: 0, hi: 1 },
+  // display settings: kept in this browser and on the PC (/api/view), so every device shows the same view
+  opts: { auto: true, floor: -95, ceil: -50, contrast: 1, peak: false, lo: 0, hi: 1, scheme: "classic", plan: true },
+  // the drawn canvas's bins and width, and the bin each column samples
+  samp: null, viewTimer: null,
 };
+const WF_VIEW_KEYS = ["auto", "floor", "ceil", "contrast", "peak", "lo", "hi", "scheme", "plan"];
 
 function wfLoadOpts() {
   try { Object.assign(wf.opts, JSON.parse(localStorage.getItem("wfOpts") || "{}")); } catch { /* defaults */ }
 }
 function wfSaveOpts() {
   try { localStorage.setItem("wfOpts", JSON.stringify(wf.opts)); } catch { /* private window */ }
+  // read-only devices follow the shared view but keep their own changes
+  if (client.read_only) return;
+  clearTimeout(wf.viewTimer);
+  wf.viewTimer = setTimeout(() => {
+    const view = Object.fromEntries(WF_VIEW_KEYS.map((k) => [k, wf.opts[k]]));
+    api("/api/view", { method: "PUT", body: view }).catch(() => { /* kept in this browser anyway */ });
+  }, 500);
 }
 wfLoadOpts();
+
+/** Takes the view saved on the PC, if another device changed it. */
+async function wfFetchView() {
+  let view;
+  try { view = await api("/api/view"); } catch { return; }
+  const changed = WF_VIEW_KEYS.filter((k) => k in view && view[k] !== wf.opts[k]);
+  if (!changed.length) return;
+  for (const k of changed) wf.opts[k] = view[k];
+  try { localStorage.setItem("wfOpts", JSON.stringify(wf.opts)); } catch { /* private window */ }
+  wfSyncTools();
+}
+
+/** Puts wf.opts into the toolbar and redraws. */
+function wfSyncTools() {
+  if (!$("#wf-tools")) return;
+  const o = wf.opts;
+  if (!o.auto) { $("#wf-floor").value = o.floor; $("#wf-ceil").value = o.ceil; }
+  $("#wf-contrast").value = o.contrast;
+  $("#wf-contrast-text").textContent = `${Number(o.contrast).toFixed(1)}×`;
+  $("#wf-peak").setAttribute("aria-pressed", o.peak);
+  $("#wf-plan").setAttribute("aria-pressed", o.plan);
+  $("#wf-scheme").value = WF_SCHEMES[o.scheme] ? o.scheme : "classic";
+  wf.lut = null;
+  wfShowLevels();
+  wfRedraw();
+}
+
+// colour schemes: [position 0..1, r, g, b] stops from weakest to strongest
+const WF_SCHEMES = {
+  classic: { name: "Classic", stops: [[0, 8, 12, 20], [0.35, 12, 46, 74], [0.6, 18, 150, 165], [0.82, 255, 176, 32], [1, 255, 246, 225]] },
+  heat: { name: "Heat", stops: [[0, 6, 4, 12], [0.3, 60, 12, 90], [0.55, 190, 30, 60], [0.8, 255, 150, 20], [1, 255, 250, 200]] },
+  grey: { name: "Grey", stops: [[0, 6, 6, 6], [1, 250, 250, 250]] },
+  night: { name: "Night (red)", stops: [[0, 4, 0, 0], [0.5, 110, 8, 4], [1, 255, 90, 60]] },
+};
+
+// IARU Region 3 band plan for 2 m (document R3-004 rev. 2, November 2024). India's allocation is 144–146 MHz.
+const BAND_PLAN = {
+  source: "IARU Region 3 band plan, November 2024",
+  segments: [
+    [144.0, 144.025, "Narrowband digital", "Narrowband digital modes, satellite and terrestrial"],
+    [144.025, 144.035, "EME", "Moonbounce (EME), weak signal"],
+    [144.035, 145.8, "All modes", "All modes"],
+    [145.8, 146.0, "Satellites", "Satellites only: please don't transmit here except to a satellite"],
+  ],
+  spots: [
+    [144.1, "DX calling"],
+    [144.489, "WSPR"],
+    [144.8, "APRS"],
+    [145.825, "Satellite APRS"],
+  ],
+  low: 144.0,
+  high: 146.0,
+};
 
 function wfHeight() {
   try { return Math.max(WF_MIN, Math.min(WF_MAX, Number(localStorage.getItem("wfHeight")) || WF_DEFAULT)); } catch { return WF_DEFAULT; }
@@ -402,17 +466,9 @@ function wfLevels() {
   return { floor: wf.opts.floor, ceil: Math.max(wf.opts.ceil, wf.opts.floor + WF_MIN_RANGE_DB) };
 }
 
-/** The bins in view: [first, end). */
-function wfBins() {
-  const bins = wf.meta.bins;
-  let b0 = Math.floor(wf.opts.lo * bins), b1 = Math.ceil(wf.opts.hi * bins);
-  if (b1 - b0 < 8) { b1 = Math.min(bins, b0 + 8); b0 = b1 - 8; }
-  return [Math.max(0, b0), Math.min(bins, b1)];
-}
-
 function wfLut() {
   if (wf.lut) return wf.lut;
-  const stops = [[0, 8, 12, 20], [0.35, 12, 46, 74], [0.6, 18, 150, 165], [0.82, 255, 176, 32], [1, 255, 246, 225]];
+  const stops = (WF_SCHEMES[wf.opts.scheme] || WF_SCHEMES.classic).stops;
   const lut = new Uint8ClampedArray(256 * 3);
   for (let i = 0; i < 256; i++) {
     const v = i / 255;
@@ -424,11 +480,45 @@ function wfLut() {
   return (wf.lut = lut);
 }
 
-function wfRow(line, img, row, b0, lv) {
+/** Where bin i sits across the band (0..1). The engine swaps the FFT's halves, so bin i is
+ *  centred on low + i × (sample rate / bins), and the centre frequency is bin bins/2. */
+const wfBinFrac = (i) => i / wf.meta.bins;
+
+/**
+ * Which bins each canvas column shows. Zoomed in (fewer bins than columns), a column blends
+ * the two nearest bins so signals look smooth instead of blocky; zoomed out, it takes the
+ * strongest of its bins so a narrow signal isn't lost.
+ */
+function wfSampling(width) {
+  const { lo, hi } = wf.opts, bins = wf.meta.bins;
+  const key = `${lo},${hi},${bins},${width}`;
+  if (wf.samp && wf.samp.key === key) return wf.samp;
+  const per = ((hi - lo) * bins) / width, i0 = new Int32Array(width), i1 = new Int32Array(width), t = new Float32Array(width);
+  const binAt = (x) => (lo + (x / width) * (hi - lo)) * bins; // fractional bin at a column edge
+  for (let x = 0; x < width; x++) {
+    if (per <= 1) {
+      const p = Math.max(0, Math.min(bins - 1, binAt(x + 0.5)));
+      i0[x] = Math.floor(p);
+      i1[x] = Math.min(bins - 1, i0[x] + 1);
+      t[x] = p - i0[x];
+    } else {
+      // the bins whose centres fall in this column
+      i0[x] = Math.max(0, Math.min(bins - 1, Math.ceil(binAt(x) - 1e-9)));
+      i1[x] = Math.max(i0[x] + 1, Math.min(bins, Math.ceil(binAt(x + 1) - 1e-9)));
+      t[x] = -1; // the strongest bin in [i0, i1)
+    }
+  }
+  return (wf.samp = { key, i0, i1, t });
+}
+
+function wfRow(line, img, row, lv) {
   const lut = wfLut(), span = lv.ceil - lv.floor, gamma = wf.opts.contrast;
-  const off = row * img.width * 4;
+  const off = row * img.width * 4, s = wfSampling(img.width);
   for (let x = 0; x < img.width; x++) {
-    let v = (line[b0 + x] - lv.floor) / span;
+    let db;
+    if (s.t[x] >= 0) db = line[s.i0[x]] + (line[s.i1[x]] - line[s.i0[x]]) * s.t[x];
+    else { db = line[s.i0[x]]; for (let b = s.i0[x] + 1; b < s.i1[x]; b++) if (line[b] > db) db = line[b]; }
+    let v = (db - lv.floor) / span;
     v = v <= 0 ? 0 : v >= 1 ? 1 : gamma === 1 ? v : Math.pow(v, gamma);
     const i = Math.round(v * 255) * 3;
     img.data[off + x * 4] = lut[i];
@@ -450,17 +540,20 @@ function updatePeak(line) {
   for (let i = 0; i < line.length; i++) wf.peak[i] = Math.max(line[i], wf.peak[i] - decay);
 }
 
+/** One canvas column per screen pixel (capped), whatever the zoom. */
+const wfCanvasWidth = (canvas) => Math.max(64, Math.min(2400, Math.round(canvas.clientWidth || 512)));
+
 function wfRedraw() {
   const canvas = $("#wf-canvas");
   if (!canvas || !wf.meta) return;
-  const [b0, b1] = wfBins(), lv = wfLevels();
+  const lv = wfLevels();
   const h = canvas.clientHeight || 1;
-  canvas.width = b1 - b0;
+  canvas.width = wfCanvasWidth(canvas);
   canvas.height = h;
   const ctx = canvas.getContext("2d");
   const img = ctx.createImageData(canvas.width, h);
   const top = wf.history.length - 1 - wf.back;
-  for (let r = 0; r < h && top - r >= 0; r++) wfRow(wf.history[top - r], img, r, b0, lv);
+  for (let r = 0; r < h && top - r >= 0; r++) wfRow(wf.history[top - r], img, r, lv);
   ctx.putImageData(img, 0, 0);
   wfTrace();
   wfMarkers();
@@ -472,13 +565,12 @@ function wfAppend(lines) {
   const canvas = $("#wf-canvas");
   if (!canvas || !lines.length) return;
   if (wf.paused) return wfShowWhen(); // the view stays where it is
-  const [b0, b1] = wfBins();
-  if (canvas.width !== b1 - b0 || canvas.height !== canvas.clientHeight) return wfRedraw();
+  if (canvas.width !== wfCanvasWidth(canvas) || canvas.height !== canvas.clientHeight || !wf.samp || wf.samp.key !== `${wf.opts.lo},${wf.opts.hi},${wf.meta.bins},${canvas.width}`) return wfRedraw();
   const ctx = canvas.getContext("2d"), lv = wfLevels();
   const n = Math.min(lines.length, canvas.height);
   ctx.drawImage(canvas, 0, 0, canvas.width, canvas.height - n, 0, n, canvas.width, canvas.height - n);
   const img = ctx.createImageData(canvas.width, n);
-  for (let r = 0; r < n; r++) wfRow(lines[lines.length - 1 - r], img, r, b0, lv);
+  for (let r = 0; r < n; r++) wfRow(lines[lines.length - 1 - r], img, r, lv);
   ctx.putImageData(img, 0, 0);
   wfTrace();
   wfOverlay();
@@ -665,13 +757,13 @@ function wfTrace() {
   const ctx = c.getContext("2d");
   ctx.scale(dpr, dpr);
   const { y } = wfTraceScale(h);
-  const [b0, b1] = wfBins(), n = b1 - b0;
+  // one point per bin at its own frequency, from just outside the view on each side
+  const bins = wf.meta.bins, { lo, hi } = wf.opts;
+  const first = Math.max(0, Math.floor(lo * bins) - 1), last = Math.min(bins - 1, Math.ceil(hi * bins) + 1);
+  const xOf = (i) => ((wfBinFrac(i) - lo) / (hi - lo)) * w;
   const path = (data) => {
     ctx.beginPath();
-    for (let i = 0; i < n; i++) {
-      const x = n > 1 ? (i / (n - 1)) * w : 0;
-      i ? ctx.lineTo(x, y(data[b0 + i])) : ctx.moveTo(x, y(data[b0 + i]));
-    }
+    for (let i = first; i <= last; i++) i > first ? ctx.lineTo(xOf(i), y(data[i])) : ctx.moveTo(xOf(i), y(data[i]));
   };
   if (wf.opts.peak && wf.peak) {
     path(wf.peak);
@@ -719,7 +811,36 @@ function wfMarkers() {
   const sr = wf.meta.sample_rate, lo = (wfLowHz() + wf.opts.lo * sr) / 1e6, span = ((wf.opts.hi - wf.opts.lo) * sr) / 1e6;
   const digits = span < 0.3 ? 3 : 2;
   $("#band-scale").innerHTML = Array.from({ length: 6 }, (_, i) => `<span>${(lo + (i * span) / 5).toFixed(digits)}</span>`).join("");
+  wfBandPlan(lo, lo + span);
   updateMonitorLive();
+}
+
+/** The band plan strip under the waterfall, for the part of 144–146 MHz in view. */
+function wfBandPlan(lo, hi) {
+  const box = $("#band-plan");
+  if (!box) return;
+  const show = wf.opts.plan && hi > BAND_PLAN.low && lo < BAND_PLAN.high;
+  box.classList.toggle("hidden", !show);
+  if (!show) return;
+  const pct = (mhz) => ((mhz - lo) / (hi - lo)) * 100;
+  const clip = (a, b) => [Math.max(0, pct(a)), Math.min(100, pct(b))];
+  const parts = [];
+  const outside = (a, b) => {
+    const [l, r] = clip(a, b);
+    if (r > l) parts.push(`<div class="bp-seg outside" style="left:${l}%;width:${r - l}%" title="Outside the 2 m band (144–146 MHz)"><span>Outside the band</span></div>`);
+  };
+  outside(lo, BAND_PLAN.low);
+  for (const [a, b, label, about] of BAND_PLAN.segments) {
+    const [l, r] = clip(a, b);
+    if (r > l) parts.push(`<div class="bp-seg" data-seg="${esc(label)}" style="left:${l}%;width:${r - l}%" title="${a.toFixed(3)}–${b.toFixed(3)} MHz: ${esc(about)}"><span>${esc(label)}</span></div>`);
+  }
+  outside(BAND_PLAN.high, hi);
+  for (const [mhz, label] of BAND_PLAN.spots) {
+    const p = pct(mhz);
+    if (p >= 0 && p <= 100) parts.push(`<div class="spot" style="left:${p}%" title="${mhz.toFixed(3)} MHz: ${esc(label)}"><span>${esc(label)}</span></div>`);
+  }
+  box.innerHTML = parts.join("");
+  box.title = `${BAND_PLAN.source}. Hover a part for details.`;
 }
 
 function wfFreqAt(clientX) {
@@ -790,7 +911,10 @@ function wfToolsHtml() {
     </div>
     <div class="grp"><label for="wf-contrast" title="Higher pushes the noise darker so transmissions stand out">Contrast</label>
       <input type="range" id="wf-contrast" min="0.5" max="3" step="0.1" value="${o.contrast}"><b id="wf-contrast-text">${Number(o.contrast).toFixed(1)}×</b></div>
-    <div class="grp"><button type="button" class="chip" id="wf-peak" aria-pressed="${o.peak}" title="A faint line that remembers each spot's highest level for a few seconds">Peak hold</button></div>
+    <div class="grp"><button type="button" class="chip" id="wf-peak" aria-pressed="${o.peak}" title="A faint line that remembers each spot's highest level for a few seconds">Peak hold</button>
+      <button type="button" class="chip" id="wf-plan" aria-pressed="${o.plan}" title="Show the 2 m band plan under the waterfall">Band plan</button></div>
+    <div class="grp"><label for="wf-scheme">Colours</label>
+      <select id="wf-scheme">${Object.entries(WF_SCHEMES).map(([k, s]) => `<option value="${k}" ${k === o.scheme ? "selected" : ""}>${s.name}</option>`).join("")}</select></div>
     <div class="grp"><button type="button" class="chip" id="wf-pause" aria-pressed="false" title="Stop the waterfall moving so you can look back up to 10 minutes">Pause</button><span id="wf-when" class="muted"></span></div>
     <div class="grp" role="group" aria-label="Zoom">
       <span>Zoom</span>
@@ -875,6 +999,17 @@ function setupWaterfall() {
     e.currentTarget.setAttribute("aria-pressed", wf.opts.peak);
     wfSaveOpts(); wfTrace();
   });
+  $("#wf-plan").addEventListener("click", (e) => {
+    wf.opts.plan = !wf.opts.plan;
+    e.currentTarget.setAttribute("aria-pressed", wf.opts.plan);
+    wfSaveOpts(); wfMarkers();
+  });
+  $("#wf-scheme").addEventListener("change", (e) => {
+    wf.opts.scheme = e.target.value;
+    wf.lut = null;
+    wfSaveOpts(); wfRedraw();
+  });
+  wfFetchView();
   $$("[data-zoom]").forEach((b) => b.addEventListener("click", () => wfZoom(b.dataset.zoom)));
   $("#wf-pause").addEventListener("click", () => wfSetPaused(!wf.paused));
   wfShowWhen();
@@ -903,7 +1038,7 @@ function setupWaterfall() {
     const at = wfRowAt(e.clientY);
     let text = `${mhz.toFixed(4)} MHz`;
     if (at.i >= 0) {
-      const bin = Math.max(0, Math.min(wf.meta.bins - 1, Math.floor(((mhz * 1e6 - wfLowHz()) / wf.meta.sample_rate) * wf.meta.bins)));
+      const bin = Math.max(0, Math.min(wf.meta.bins - 1, Math.round(((mhz * 1e6 - wfLowHz()) / wf.meta.sample_rate) * wf.meta.bins)));
       text += ` · ${Math.round(wf.history[at.i][bin])} dB · ${clockSec(wf.times[at.i])} (${agoText(wf.times[at.i])})`;
       const near = station.frequencies.find((f) => Math.abs(f.mhz - mhz) < 0.01);
       if (near && wfOpenAt(at.i, near.mhz * 1e6)) text += ` · click to hear ${fmtMhz(near.mhz)}`;
@@ -1026,6 +1161,8 @@ function setupWaterfall() {
 }
 
 window.addEventListener("resize", () => { if (route.name === "monitor") { wfTrace(); wfOverlay(); } });
+// back on the Monitor after using another device: pick up its view
+document.addEventListener("visibilitychange", () => { if (!document.hidden && route.name === "monitor") wfFetchView(); });
 
 /** The waterfall line under a pointer's clientY, or { i: -1 } over the trace. */
 function wfRowAt(clientY) {
@@ -1242,7 +1379,8 @@ const HELP = [
       <li><b>0</b> is always open: the frequency records constantly.</li>
     </ul>
     <p>On the waterfall, each frequency's squelch is the coloured line; you can drag it. The dot is the signal level and turns amber when it opens the squelch. Squelch changes apply at once, without interrupting a recording.</p>
-    <p><b>Looking back.</b> The coloured bar beside each frequency on the waterfall marks the times it was on air. Click the waterfall there to hear that moment. Press <i>Pause</i> to stop the waterfall moving, then scroll it (or drag it up and down) to go back up to 10 minutes. <i>Back to live</i> starts it moving again.</p>`],
+    <p><b>Looking back.</b> The coloured bar beside each frequency on the waterfall marks the times it was on air. Click the waterfall there to hear that moment. Press <i>Pause</i> to stop the waterfall moving, then scroll it (or drag it up and down) to go back up to 10 minutes. <i>Back to live</i> starts it moving again.</p>
+    <p><b>Band plan and colours.</b> The strip under the waterfall shows the 2 m band plan for our region (IARU Region 3): which parts are for satellites, narrowband digital modes and so on. Hover over a part for details, or turn it off with <i>Band plan</i>. <i>Colours</i> changes the waterfall's colours; <i>Night (red)</i> is easy on the eyes in the dark. Zoom, levels and colours are saved on the PC, so every device that opens the app shows the same view.</p>`],
   ["ctcss", "CTCSS tones and hum", `
     <p>Some stations send a low tone (CTCSS) under their voice. In a frequency's settings:</p>
     <ul>

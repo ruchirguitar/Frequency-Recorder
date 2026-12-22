@@ -29,6 +29,11 @@ frequencies. Some parts haven't been tried by hand yet (see
   - A choice of scroll speed.
   - A gain slider.
   - Pause, then scroll back through the last 10 minutes.
+  - A choice of colour schemes, including a red one for night use.
+  - A strip under it showing the 2 m band plan (IARU Region 3).
+
+  Zoom, levels and colours are saved on the PC, so your phone and the PC
+  show the same view.
 
   Each frequency has its own colour and a squelch line you can drag. A
   coloured bar beside it marks each time it was on air; click the waterfall
