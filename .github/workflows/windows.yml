@@ -59,6 +59,8 @@ jobs:
       uses: Swatinem/rust-cache@v2
       with:
         workspaces: app
+        # an older cache holds Whisper built with other flags, and cargo would keep it
+        key: ${{ hashFiles('app/.cargo/config.toml') }}
 
     - name: Backend tests
       working-directory: app

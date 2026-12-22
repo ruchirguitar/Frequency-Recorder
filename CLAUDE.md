@@ -195,7 +195,8 @@ reason. Test fixtures don't matter.
   optimises for the CI machine's CPU and would crash on older PCs;
   `cpu_supported()` refuses to load on CPUs without AVX2/FMA/F16C. It also
   sets whisper.cpp's release flags: without them the cmake crate drops /O2 on
-  Windows (0.3.0 and 0.3.1 shipped that way); CI checks the generated project. Real-model
+  Windows (0.3.0 and 0.3.1 shipped that way); CI checks the generated project, and its Rust cache is
+  keyed on that file because cargo keeps the old build when the flags change. Real-model
   test: `WHISPER_TEST_MODEL=… WHISPER_TEST_AUDIO=… cargo test -- --ignored`.
 - Model download (2026-12-21, `models.rs`): Settings lists `CATALOG` (Base,
   Small, Large v3 Turbo from huggingface.co/ggerganov/whisper.cpp, with sizes
