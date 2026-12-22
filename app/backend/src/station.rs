@@ -71,11 +71,13 @@ pub struct Frequency {
     pub notify: bool,
     /// Turn its recordings into text (transcribe.rs). Nets have their own switch in Settings.
     pub transcribe: bool,
+    /// Transcription language for its recordings; empty follows Settings.
+    pub language: String,
 }
 
 impl Default for Frequency {
     fn default() -> Self {
-        Frequency { id: String::new(), mhz: 0.0, name: String::new(), modulation: Modulation::Nfm, squelch: 5, record: true, ctcss_hz: None, notch_hz: None, notify: false, transcribe: false }
+        Frequency { id: String::new(), mhz: 0.0, name: String::new(), modulation: Modulation::Nfm, squelch: 5, record: true, ctcss_hz: None, notch_hz: None, notify: false, transcribe: false, language: String::new() }
     }
 }
 
@@ -90,11 +92,13 @@ pub struct Net {
     pub start: String,
     pub end: String,
     pub enabled: bool,
+    /// Transcription language for its recordings; empty follows Settings.
+    pub language: String,
 }
 
 impl Default for Net {
     fn default() -> Self {
-        Net { id: String::new(), name: String::new(), mhz: 0.0, days: (0..7).collect(), start: "07:00".into(), end: "08:00".into(), enabled: true }
+        Net { id: String::new(), name: String::new(), mhz: 0.0, days: (0..7).collect(), start: "07:00".into(), end: "08:00".into(), enabled: true, language: String::new() }
     }
 }
 
@@ -265,6 +269,12 @@ impl Station {
         let st = &self.settings;
         if !crate::transcribe::LANGUAGES.contains(&st.transcribe_language.as_str()) {
             errors.push(format!("Transcription language \"{}\" is not one the app offers.", st.transcribe_language));
+        }
+        let langs = self.frequencies.iter().map(|f| (f.mhz, &f.language)).chain(self.nets.iter().map(|n| (n.mhz, &n.language)));
+        for (mhz, lang) in langs {
+            if !lang.is_empty() && !crate::transcribe::LANGUAGES.contains(&lang.as_str()) {
+                errors.push(format!("{}: transcription language \"{lang}\" is not one the app offers.", fmt_mhz(mhz)));
+            }
         }
         if st.transcribe_model.contains(['/', '\\', ':']) || st.transcribe_model.starts_with('.') {
             errors.push("The transcription model must be a file in the app's models folder.".into());

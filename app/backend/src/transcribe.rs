@@ -31,6 +31,9 @@ pub struct OverText {
     pub offset_sec: f64,
     pub duration_sec: f64,
     pub text: String,
+    /// The language Whisper heard ("en", "gu", "hi"...), when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -173,7 +176,8 @@ fn upsample_2x(x: &[f32]) -> Vec<f32> {
 
 /// Turns 16 kHz mono audio into text. Whisper in the app; a fake in tests.
 pub trait Recognizer {
-    fn recognize(&mut self, audio: &[f32], language: &str) -> Result<String, String>;
+    /// The text, and the language it was heard as when Whisper says.
+    fn recognize(&mut self, audio: &[f32], language: &str) -> Result<(String, Option<String>), String>;
 }
 
 /// Transcribes one recording over by over. A file without a segment log is
@@ -191,17 +195,21 @@ pub fn transcribe(r: &mut dyn Recognizer, mp3: &Path, overs: &[Over], model: &st
     let spans: Vec<(f64, f64)> = if overs.is_empty() { vec![(0.0, total)] } else { overs.iter().map(|o| (o.offset_sec, o.duration_sec)).collect() };
     for (offset, duration) in spans {
         let mut text = String::new();
+        let mut heard = None;
         if duration >= MIN_OVER_SEC {
             let from = (((offset - PAD_SEC).max(0.0)) * SAMPLE_RATE as f64).round() as usize;
             let to = (((offset + duration + PAD_SEC) * SAMPLE_RATE as f64).round() as usize).min(audio.len());
             if to > from {
                 match r.recognize(&audio[from..to], language) {
-                    Ok(s) => text = s,
+                    Ok((s, l)) => {
+                        text = s;
+                        heard = l;
+                    }
                     Err(e) => t.error = Some(e),
                 }
             }
         }
-        t.overs.push(OverText { offset_sec: offset, duration_sec: duration, text });
+        t.overs.push(OverText { offset_sec: offset, duration_sec: duration, text, language: heard });
     }
     t
 }
@@ -212,6 +220,53 @@ pub fn wanted(station: &Station, rec: &Recording) -> bool {
         return station.settings.transcribe_nets;
     }
     station.frequencies.iter().any(|f| f.transcribe && crate::station::fmt_mhz(f.mhz) == rec.freq)
+}
+
+/// The language to transcribe a recording in: its net's, else its
+/// frequency's, else the Settings default.
+pub fn language_for(station: &Station, rec: &Recording) -> String {
+    let own = match &rec.net {
+        Some(folder) => station.nets.iter().find(|n| crate::station::safe_name(&n.name) == *folder).map(|n| n.language.clone()),
+        None => station.frequencies.iter().find(|f| crate::station::fmt_mhz(f.mhz) == rec.freq).map(|f| f.language.clone()),
+    };
+    own.filter(|l| !l.is_empty()).unwrap_or_else(|| station.settings.transcribe_language.clone())
+}
+
+/// A few words in the language's own script as Whisper's starting prompt.
+/// Without it Whisper often writes Hindi in Urdu script and Gujarati in
+/// Latin letters.
+pub fn prompt_for(language: &str) -> Option<&'static str> {
+    match language {
+        "hi" => Some("नमस्ते, यह हैम रेडियो नेट है।"),
+        "gu" => Some("નમસ્તે, આ હેમ રેડિયો નેટ છે."),
+        _ => None,
+    }
+}
+
+/// Whether most letters in `text` are in the script `language` is written in.
+pub fn in_script(text: &str, language: &str) -> bool {
+    let range = match language {
+        "hi" => '\u{0900}'..='\u{097F}',
+        "gu" => '\u{0A80}'..='\u{0AFF}',
+        _ => return true,
+    };
+    let letters: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
+    letters.is_empty() || letters.iter().filter(|c| range.contains(c)).count() * 2 > letters.len()
+}
+
+/// On Auto: the language to redo an over in when the first try came out in
+/// the wrong script. Urdu is taken as Hindi: in Indian ham nets it is nearly
+/// always Hindi written in the wrong script.
+pub fn redo_as(asked: &str, heard: &str, text: &str) -> Option<&'static str> {
+    if asked != "auto" {
+        return None;
+    }
+    match heard {
+        "ur" => Some("hi"),
+        "hi" if !in_script(text, "hi") => Some("hi"),
+        "gu" if !in_script(text, "gu") => Some("gu"),
+        _ => None,
+    }
 }
 
 /// Recordings still to do, newest first.
@@ -257,7 +312,20 @@ impl Whisper {
 }
 
 impl Recognizer for Whisper {
-    fn recognize(&mut self, audio: &[f32], language: &str) -> Result<String, String> {
+    fn recognize(&mut self, audio: &[f32], language: &str) -> Result<(String, Option<String>), String> {
+        let (text, heard) = self.run(audio, language)?;
+        match redo_as(language, &heard, &text) {
+            Some(again) => {
+                let (text, _) = self.run(audio, again)?;
+                Ok((text, Some(again.to_string())))
+            }
+            None => Ok((text, Some(heard))),
+        }
+    }
+}
+
+impl Whisper {
+    fn run(&mut self, audio: &[f32], language: &str) -> Result<(String, String), String> {
         // Whisper works on 30 s windows and gets unreliable on very short input
         let mut padded;
         let audio = if audio.len() < SAMPLE_RATE as usize {
@@ -271,6 +339,9 @@ impl Recognizer for Whisper {
         p.set_n_threads(self.threads);
         p.set_language(Some(language));
         p.set_no_context(true);
+        if let Some(prompt) = prompt_for(language) {
+            p.set_initial_prompt(prompt);
+        }
         p.set_suppress_blank(true);
         p.set_no_speech_thold(0.6);
         p.set_print_special(false);
@@ -289,7 +360,8 @@ impl Recognizer for Whisper {
                 words.push(s.to_string());
             }
         }
-        Ok(words.join(" "))
+        let heard = whisper_rs::get_lang_str(self.state.full_lang_id_from_state()).unwrap_or(language).to_string();
+        Ok((words.join(" "), heard))
     }
 }
 
@@ -394,7 +466,7 @@ fn worker(app: Arc<crate::AppState>) {
         set(Status { state: "working".into(), current: Some(rec.path.clone()), waiting: todo.len() - 1, ..base.clone() });
         let (model_name, whisper) = loaded.as_mut().unwrap();
         let mp3 = dir.join(&rec.path);
-        let t = transcribe(whisper, &mp3, &rec.overs, model_name, &st.transcribe_language);
+        let t = transcribe(whisper, &mp3, &rec.overs, model_name, &language_for(&station, rec));
         let error = t.error.clone();
         if let Err(e) = write(&mp3, &t) {
             // the folder is read-only or full: wait rather than spin on it
@@ -460,9 +532,9 @@ mod tests {
 
     struct Fake(Vec<usize>);
     impl Recognizer for Fake {
-        fn recognize(&mut self, audio: &[f32], language: &str) -> Result<String, String> {
+        fn recognize(&mut self, audio: &[f32], language: &str) -> Result<(String, Option<String>), String> {
             self.0.push(audio.len());
-            Ok(format!("{language} {}", audio.len()))
+            Ok((format!("{language} {}", audio.len()), Some(language.to_string())))
         }
     }
 
@@ -479,7 +551,8 @@ mod tests {
         assert_eq!(t.overs.len(), 2);
         assert_eq!(fake.0, vec![(0.7 * 16000.0) as usize], "0.5 s + 0.2 s padding after; none before the start");
         assert_eq!(t.overs[0].text, "gu 11200");
-        assert_eq!(t.overs[1], OverText { offset_sec: 0.6, duration_sec: 0.2, text: String::new() });
+        assert_eq!(t.overs[0].language.as_deref(), Some("gu"));
+        assert_eq!(t.overs[1], OverText { offset_sec: 0.6, duration_sec: 0.2, text: String::new(), language: None });
         assert_eq!((t.model.as_str(), t.language.as_str()), ("ggml-tiny.bin", "gu"));
 
         let whole = transcribe(&mut Fake(vec![]), &path, &[], "m", "en");
@@ -515,6 +588,44 @@ mod tests {
     }
 
     #[test]
+    fn each_recording_gets_its_nets_or_frequencys_language() {
+        use crate::station::Net;
+        let mut station = Station {
+            frequencies: vec![Frequency { mhz: 145.4, language: "gu".into(), ..Default::default() }, Frequency { mhz: 145.5, ..Default::default() }],
+            nets: vec![Net { name: "Morning net".into(), mhz: 145.4, language: "hi".into(), ..Default::default() }, Net { name: "Evening/net".into(), mhz: 145.4, ..Default::default() }],
+            ..Default::default()
+        };
+        station.settings.transcribe_language = "en".into();
+        let lang = |r: Recording| language_for(&station, &r);
+        assert_eq!(lang(rec("x", "145.400", None, 0.0)), "gu");
+        assert_eq!(lang(rec("x", "145.500", None, 0.0)), "en", "no language of its own: Settings");
+        assert_eq!(lang(rec("x", "146.000", None, 0.0)), "en", "a frequency since removed");
+        assert_eq!(lang(rec("x", "145.400", Some("Morning net"), 0.0)), "hi");
+        assert_eq!(lang(rec("x", "145.400", Some("Evening_net"), 0.0)), "en", "net folders use safe_name; this net has none of its own");
+        assert_eq!(lang(rec("x", "145.400", Some("Deleted net"), 0.0)), "en");
+    }
+
+    #[test]
+    fn scripts_and_redoing_auto_in_the_right_one() {
+        assert!(in_script("नमस्ते, आज का मौसम", "hi"));
+        assert!(!in_script("نمسٹے, سبی کو", "hi"));
+        assert!(!in_script("Namaste sabhi ko", "gu"));
+        assert!(in_script("નમસ્તે, આજે", "gu"));
+        assert!(in_script("VU22PR नमस्ते आज का मौसम बहुत अच्छा", "hi"), "a callsign in Latin letters is fine");
+        assert!(in_script("anything", "en"));
+
+        assert_eq!(redo_as("auto", "ur", "نمسٹے"), Some("hi"));
+        assert_eq!(redo_as("auto", "hi", "Namaste sabhi"), Some("hi"));
+        assert_eq!(redo_as("auto", "hi", "नमस्ते"), None);
+        assert_eq!(redo_as("auto", "gu", "Kem cho"), Some("gu"));
+        assert_eq!(redo_as("auto", "en", "Good morning"), None);
+        assert_eq!(redo_as("hi", "hi", "Namaste"), None, "a chosen language already has its prompt");
+        assert!(prompt_for("hi").is_some_and(|p| in_script(p, "hi")));
+        assert!(prompt_for("gu").is_some_and(|p| in_script(p, "gu")));
+        assert_eq!(prompt_for("en"), None);
+    }
+
+    #[test]
     fn noise_markers_are_dropped() {
         for s in ["[BLANK_AUDIO]", "(static)", "[Music]", " *beep* ", "(  )."] {
             assert!(is_noise_marker(s), "{s}");
@@ -528,7 +639,7 @@ mod tests {
     fn transcripts_round_trip_and_list_installed_models() {
         let dir = tempfile::tempdir().unwrap();
         let mp3 = dir.path().join("145.400_20261221_070000.mp3");
-        let t = Transcript { model: "m.bin".into(), language: "hi".into(), overs: vec![OverText { offset_sec: 1.0, duration_sec: 2.0, text: "नमस्ते".into() }], error: None };
+        let t = Transcript { model: "m.bin".into(), language: "hi".into(), overs: vec![OverText { offset_sec: 1.0, duration_sec: 2.0, text: "नमस्ते".into(), language: Some("hi".into()) }], error: None };
         write(&mp3, &t).unwrap();
         assert!(dir.path().join("145.400_20261221_070000.transcript.json").is_file());
         assert_eq!(read(&mp3), Some(t));
