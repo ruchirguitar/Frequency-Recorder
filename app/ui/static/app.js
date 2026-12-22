@@ -1035,12 +1035,17 @@ function viewRecordings(main) {
       <div class="hours"><span>00</span><span>04</span><span>08</span><span>12</span><span>16</span><span>20</span><span>24</span></div>
       <div style="height:12px"></div>
     </section>
+    <section class="panel" aria-label="Activity">
+      <div class="panel-head"><h2>Activity</h2><span class="muted">Overs per day for the last 14 days, and the busiest hours this week. Click a day to open it.</span></div>
+      <div class="activity" id="activity"><div class="muted">Loading…</div></div>
+    </section>
     <div class="chips" role="group" aria-label="Show" id="rec-filters" data-filter="${esc(freqFilter)}"></div>
     <div id="rec-nets" style="display:flex;flex-direction:column;gap:12px"></div>
     <section class="panel" aria-label="Clips" id="rec-clips"></section>
   </div>`;
   $("#rec-date").addEventListener("change", (e) => { if (e.target.value) { recDay = startOfDay(new Date(e.target.value + "T00:00")); loadDay(); } });
   loadDay();
+  loadActivity();
 }
 
 async function loadDay() {
@@ -1093,6 +1098,43 @@ function drawDay() {
     : `<div class="empty">${recList.length ? "Nothing here with this filter." : "Nothing was recorded on this day."}</div>`;
   if (!nets.length && filter === "nets") $("#rec-clips").innerHTML = `<div class="empty">No net was recorded on this day.</div>`;
   syncPlayButtons();
+}
+
+/** How busy each frequency has been: last heard, 14 days of overs, busiest hours this week. */
+async function loadActivity() {
+  const box = $("#activity");
+  if (!box) return;
+  let data;
+  try {
+    data = await api(`/api/activity?utc_offset_min=${-new Date().getTimezoneOffset()}&days=14`);
+  } catch (e) {
+    box.innerHTML = `<div class="muted">${esc(e.message)}</div>`;
+    return;
+  }
+  if (!$("#activity")) return;
+  box.innerHTML = data.frequencies.map(activityHtml).join("") || `<div class="muted">No frequencies yet.</div>`;
+}
+
+function activityHtml(a) {
+  const f = station.frequencies.find((x) => fmtMhz(x.mhz) === a.freq);
+  const colour = f ? freqColour(f) : "var(--amber)";
+  const name = a.name || (f && f.name) || "";
+  const dayMax = Math.max(1, ...a.daily.map((d) => d.count));
+  const hourMax = Math.max(1, ...a.hourly);
+  const days = a.daily.map((d) => {
+    const when = new Date(d.date + "T00:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+    return `<button type="button" data-act="open-day" data-date="${d.date}" title="${esc(when)}: ${d.count} over${d.count === 1 ? "" : "s"}" aria-label="${esc(when)}, ${d.count} overs"><i style="height:${d.count ? Math.max(8, (d.count / dayMax) * 100) : 0}%"></i></button>`;
+  }).join("");
+  const hours = a.hourly.map((n, h) => `<i title="${String(h).padStart(2, "0")}:00: ${n} over${n === 1 ? "" : "s"}" style="opacity:${n ? 0.25 + 0.75 * (n / hourMax) : 0.06}"></i>`).join("");
+  const busiest = a.week ? a.hourly.indexOf(hourMax) : -1;
+  return `<div class="act" style="--fc:${colour}">
+    <div class="act-head"><b class="mono">${esc(a.freq)}</b>${name ? `<span>${esc(name)}</span>` : ""}<span class="grow"></span><span class="muted">${ago(a.last_heard_unix)}</span></div>
+    <div class="act-stats"><span><b>${a.today}</b> today</span><span><b>${a.week}</b> in 7 days</span>${busiest >= 0 ? `<span>Busiest around <b>${String(busiest).padStart(2, "0")}:00</b></span>` : ""}</div>
+    <div class="act-days">${days}</div>
+    <div class="act-scale"><span>${new Date(a.daily[0].date + "T00:00").toLocaleDateString([], { day: "numeric", month: "short" })}</span><span>Today</span></div>
+    <div class="act-hours" aria-label="Overs by hour of day, last 7 days">${hours}</div>
+    <div class="act-scale"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+  </div>`;
 }
 
 /** The day at a glance: overs and time on air, per frequency and per net. */
@@ -1521,6 +1563,11 @@ const actions = {
     try { await api(`/api/transcription/models/${encodeURIComponent(el.dataset.file)}`, { method: "DELETE" }); } catch (e) { toast(e.message, true); }
     if (station.settings.transcribe_model === el.dataset.file) { const next = clone(station); next.settings.transcribe_model = ""; await saveStation(next); }
     loadTranscription();
+  },
+  "open-day"(el) {
+    recDay = startOfDay(new Date(el.dataset.date + "T00:00"));
+    loadDay();
+    $("#lanes").scrollIntoView({ behavior: "smooth", block: "center" });
   },
   "rec-filter"(el) { $("#rec-filters").dataset.filter = el.dataset.value; drawDay(); },
   "play-at"(el) {

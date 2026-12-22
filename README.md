@@ -49,6 +49,9 @@ frequencies. Some parts haven't been tried by hand yet (see
   and time on air), filters by frequency, a player with marks between overs,
   "Show in folder" and delete. Old everyday recordings can be deleted
   automatically; net recordings never are.
+- **Activity.** For each frequency: when it was last heard, overs today and
+  this week, a bar chart of the last 14 days (click a day to open it) and the
+  busiest hours of the day.
 - **Transcription.** Turns nets, and any frequency you choose, into text on
   this PC with Whisper (nothing is sent anywhere). English, Gujarati and
   Hindi, or Auto to detect each over's language; each frequency and net can
