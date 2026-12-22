@@ -174,6 +174,14 @@ reason. Test fixtures don't matter.
   `installed_models` lists). A finished download becomes the model in use if
   none was chosen. Checked against the real server: cancel at 2.8 MB, resumed
   from 2,822,413 bytes, finished, checksum matched.
+- Transcript search (2026-12-22, `search.rs`): `GET /api/search?q=` scans the
+  `.transcript.json` files (no index: transcripts only cover a week) and
+  returns overs whose text has every query word as a substring, newest
+  first, at most 200 (`total` counts all). Text is folded (lower case,
+  punctuation incl. `।` to spaces) but Indic vowel signs and viramas are
+  kept: SQLite FTS5's unicode61 tokenizer was rejected because it treats
+  them as diacritics. UI: a search box on Recordings -> `#/search?q=`; a hit
+  plays its recording from that over.
 - Transcription languages (2026-12-21): `Frequency.language` and
   `Net.language` ("" follows `settings.transcribe_language`);
   `transcribe::language_for` picks the net's (matched by `safe_name` folder),
@@ -184,6 +192,11 @@ reason. Test fixtures don't matter.
   language with its prompt (`redo_as`; about twice the time, only then). Each
   over stores the language heard (`OverText.language`), used as `lang=` in
   the UI.
+- Help (2026-12-22): `#/help` (the ? in the header), offline, from `HELP` in
+  app.js: getting started, dongle and gain, squelch, CTCSS, nets, recordings
+  and disk, transcription, other devices, problems (the supervisor's own
+  messages, quoted), responsible use. Uses the labels on screen word for
+  word: when a label or message changes, change Help too.
 - Denoise before Whisper (2026-12-21): `settings.transcribe_denoise` (off by
   default) runs `transcribe::denoise` on the whole file first: 16 kHz ->
   48 kHz (`interpolate`, windowed sinc) -> RNNoise (nnnoiseless, pure Rust,
@@ -194,6 +207,12 @@ reason. Test fixtures don't matter.
   9/9 at 5 dB, 10/9 at 0 dB. No clear gain, so it stays off; worth trying
   on real weak-signal FM recordings. Transcripts record `denoised`.
 - Recordings shows a day summary (overs, time on air, per frequency, nets).
+- Activity (2026-12-21): `activity.rs` counts overs (segment-log starts;
+  a clip without a log counts once) per frequency by local day and hour.
+  `/api/activity?utc_offset_min=&days=` takes the viewer's UTC offset because
+  the backend has no time zone database and a phone may be in another zone.
+  The Recordings page shows, per frequency: last heard, today / 7 days, a
+  14-day bar chart (click a day to open it) and busiest hours this week.
 - Other devices on the network (`remote.rs`): the app's own window stays on
   127.0.0.1 with no password. With `settings.remote_access` and a password
   (salted, iterated SHA-256 in `remote.json`, never in station.json), the

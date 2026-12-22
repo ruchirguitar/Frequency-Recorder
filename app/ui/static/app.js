@@ -130,7 +130,7 @@ function render() {
   stopEditorTimers();
   $$(".nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === route.name && !(route.name === "frequency" && route.arg !== "new")));
   const main = $("#main");
-  const views = { monitor: viewMonitor, recordings: viewRecordings, nets: viewNets, net: viewNetEditor, frequency: viewFrequency, settings: viewSettings };
+  const views = { help: viewHelp, monitor: viewMonitor, recordings: viewRecordings, search: viewSearch, nets: viewNets, net: viewNetEditor, frequency: viewFrequency, settings: viewSettings };
   (views[route.name] || viewMonitor)(main);
   updateChrome();
 }
@@ -1011,6 +1011,139 @@ function transcriptHtml(rec) {
     `<p lang="${esc(o.language || "")}"><button type="button" class="mono" data-act="play-at" data-path="${esc(rec.path)}" data-offset="${o.offset_sec}" aria-label="Play from ${dur(o.offset_sec)}">${dur(o.offset_sec)}</button><span>${esc(o.text)}</span></p>`).join("")}</div>`;
 }
 
+// ---------- help ----------
+
+const HELP = [
+  ["start", "Getting started", `
+    <ol>
+      <li><b>Install the dongle's USB driver, once per PC.</b> Windows only lets programs use an RTL-SDR with the WinUSB driver. Plug the dongle in, run <b>Zadig</b> (zadig.akeo.ie), choose <i>Options → List All Devices</i>, pick <i>Bulk-In, Interface (Interface 0)</i>, choose <i>WinUSB</i> and click <i>Replace Driver</i>.</li>
+      <li><b>Close other radio programs.</b> Only one program can use the dongle at a time: SDR#, SDR++ or another copy of this app must be closed.</li>
+      <li><b>Add a frequency.</b> Click <a href="#/frequency/new">Add frequency</a>, or click the waterfall where you see a signal. The app tunes the dongle for you.</li>
+      <li><b>Leave the header on <i>Auto-record</i>.</b> Every transmission that opens the squelch is saved. The header turns red while a file is being written.</li>
+    </ol>`],
+  ["dongle", "The dongle and gain", `
+    <p>All your frequencies must fit in one window of about 2 MHz, because one dongle hears only that much at a time. The editor warns you when a frequency is near the edge or too far out.</p>
+    <p><b>Gain</b> is the slider above the waterfall. 25–35 dB suits most antennas. Too high and strong stations distort and the noise rises; too low and weak stations disappear. The waterfall shows a hint when it looks wrong. Changing gain restarts the receiver for about 2 seconds.</p>
+    <p>If the dongle is unplugged the app keeps trying and starts recording again by itself once it's back.</p>`],
+  ["squelch", "Squelch: what gets recorded", `
+    <p>Each frequency has a squelch from 0 to 9, like the SQL knob on a handheld. Only signals above it are recorded.</p>
+    <ul>
+      <li><b>5</b> suits most frequencies.</li>
+      <li><b>Noise getting recorded?</b> Raise it a step.</li>
+      <li><b>Weak stations missed?</b> Lower it a step.</li>
+      <li><b>0</b> is always open: the frequency records constantly.</li>
+    </ul>
+    <p>On the waterfall, each frequency's squelch is the coloured line; you can drag it. The dot is the signal level and turns amber when it opens the squelch. Squelch changes apply at once, without interrupting a recording.</p>`],
+  ["ctcss", "CTCSS tones and hum", `
+    <p>Some stations send a low tone (CTCSS) under their voice. In a frequency's settings:</p>
+    <ul>
+      <li><b>Only record with this CTCSS tone</b>: ignore other stations on the same frequency.</li>
+      <li><b>Remove a CTCSS tone from the audio</b>: takes the hum out of recordings and live listening. Choosing a CTCSS tone above sets this to the same tone; the tile then says "No … hum".</li>
+    </ul>`],
+  ["nets", "Nets", `
+    <p>A net is a frequency at a regular day and time. Add one on <a href="#/nets">Nets</a> with a name, frequency, days and start and end times.</p>
+    <ul>
+      <li>While it's on, every over goes into <b>one recording</b> with the silences cut out, in the <code>Nets</code> folder under the net's name.</li>
+      <li>Optional soft beeps mark each cut, and loudness is evened out.</li>
+      <li>If the net runs late, recording carries on while the frequency is still busy.</li>
+      <li>Net recordings are never deleted automatically.</li>
+    </ul>`],
+  ["recordings", "Recordings and disk space", `
+    <p><a href="#/recordings">Recordings</a> shows one day at a time: a timeline per frequency (click a mark to hear it), a summary, every net and clip, and activity for the last 14 days.</p>
+    <p>Files go to <code>Documents\\Frequency Recordings</code> unless you chose another folder in Settings, sorted by frequency and date. Each has a small <code>.segments.tsv</code> next to it with the time of every over.</p>
+    <p><b>Disk space.</b> Recording stops when the drive is full, and a warning appears well before. <i>Settings → Delete everyday recordings older than</i> clears old clips automatically; nets are kept.</p>`],
+  ["transcription", "Transcription", `
+    <p>The app can turn nets, and any frequency you choose, into text, on this PC; nothing is sent anywhere.</p>
+    <ol>
+      <li>In <a href="#/settings">Settings → Transcription</a>, turn it on and download a model. <b>Large v3 Turbo</b> (574 MB) is the one for Gujarati and Hindi; Base (60 MB) is faster but only good for English. If the connection drops, the download carries on where it stopped.</li>
+      <li>Nets are transcribed by default. For other frequencies, turn on <i>Turn recordings into text</i> in the frequency's settings.</li>
+      <li>The language is set in Settings for everything, and can be changed for one frequency or net in its own settings (<i>Language it's spoken in</i>). Choosing Gujarati or Hindi, rather than Auto, gives the most reliable script.</li>
+      <li>The text appears under each recording. Click a time to hear that over.</li>
+    </ol>
+    <p><b>Search</b> what was said with the box on <a href="#/recordings">Recordings</a>: a callsign, a name or a word, in any of the three languages. Every word must be there; part of a word is enough ("vu2" finds VU22PR). Click a result to hear that over.</p>
+    <p>It works through the last 7 days, newest first, in the background, and uses at most half the PC's cores so recording isn't disturbed. Callsigns and names often come out wrong; listen when it matters. If weak stations come out badly, try <i>Settings → Clean up hiss first</i>.</p>`],
+  ["phones", "Phones and other devices", `
+    <ol>
+      <li>In <a href="#/settings">Settings → Other devices on your network</a>, set a password and turn the switch on. <i>Watch and listen only</i> stops other devices from changing anything.</li>
+      <li>Open the address Settings shows (like <code>http://192.168.1.20:5055</code>) on the phone, on the same Wi-Fi.</li>
+      <li>If Windows asks about the firewall, allow <b>Private networks</b>.</li>
+    </ol>
+    <p>This is for your own network only. Don't open it to the internet.</p>`],
+  ["problems", "When something's wrong", `
+    <dl>
+      <dt>"The dongle isn't plugged in, or another program is using it"</dt>
+      <dd>Check the USB cable and that the dongle uses the WinUSB driver (Zadig). Close SDR#, SDR++ and other copies of this app. Recording starts again by itself once the dongle is free.</dd>
+      <dt>"The dongle stopped responding"</dt>
+      <dd>It was probably unplugged or lost power. Try another USB port, or a powered hub if you use a long cable.</dd>
+      <dt>Nothing gets recorded</dt>
+      <dd>Is the header on <i>Auto-record</i>? Does the dot on the waterfall reach the squelch line when someone talks? Is <i>Save recordings</i> on for that frequency?</dd>
+      <dt>"Nothing has been heard on any frequency for over … hours"</dt>
+      <dd>Check the antenna and its connector, and the gain. You can change the time, or turn the warning off, in <i>Settings → Warn me if nothing is heard for</i>.</dd>
+      <dt>Recordings are hissy</dt>
+      <dd>Weak FM signals sound hissy. Raise the squelch a step, improve the antenna, or check the gain.</dd>
+      <dt>Another device can't connect</dt>
+      <dd>Same Wi-Fi? Windows network set to <i>Private</i>? Firewall allowed for Frequency Recorder?</dd>
+      <dt>"The recorder stopped unexpectedly"</dt>
+      <dd>Open <i>Settings → Recorder log and settings file</i>; the last lines say why. That log helps if you report a problem.</dd>
+    </dl>`],
+  ["rules", "Using it responsibly", `
+    <p>Rules on recording radio traffic differ from country to country, and it's up to you to follow the ones where you are. The app is meant for amateur radio nets and similar. Only record what you're allowed to hear, and think before sharing recordings of other people.</p>`],
+];
+
+function viewHelp(main) {
+  main.innerHTML = `<div class="page narrow help">
+    <div class="page-head"><h1>Help</h1></div>
+    <nav class="chips" aria-label="Help topics">${HELP.map(([id, title]) => `<button type="button" class="chip" data-act="help-jump" data-id="${id}">${esc(title)}</button>`).join("")}</nav>
+    ${HELP.map(([id, title, body]) => `<section class="panel help-sec" id="help-${id}" aria-labelledby="help-${id}-h"><h2 id="help-${id}-h">${esc(title)}</h2>${body}</section>`).join("")}
+    <p class="muted">Frequency Recorder is built on the RTLSDR-Airband receiver engine. Free software under the GPL-3.0.</p>
+  </div>`;
+  if (route.arg) $(`#help-${CSS.escape(route.arg)}`)?.scrollIntoView();
+}
+
+// ---------- search ----------
+
+let searchHits = [];
+
+function viewSearch(main) {
+  const q = route.query.q || "";
+  main.innerHTML = `<div class="page">
+    <div class="page-head">
+      <a class="btn icon" href="#/recordings" aria-label="Back to Recordings">${ICON.left}</a>
+      <h1>Search</h1>
+      <form class="search-box grow" data-form="search" role="search"><input type="search" name="q" value="${esc(q)}" placeholder="A callsign, a name, a word…" aria-label="Search transcripts" autofocus></form>
+    </div>
+    <section class="panel" aria-live="polite" id="search-results"><div class="muted pad">${q ? "Searching…" : "Search the transcripts: a callsign, a name or a word. Every word must be there, in any order; part of a word is enough (\"vu2\" finds VU22PR)."}</div></section>
+  </div>`;
+  if (q) runSearch(q);
+}
+
+async function runSearch(q) {
+  let r;
+  try { r = await api(`/api/search?q=${encodeURIComponent(q)}`); } catch (e) { $("#search-results").innerHTML = `<div class="muted pad">${esc(e.message)}</div>`; return; }
+  if (route.name !== "search" || route.query.q !== q) return;
+  searchHits = r.hits;
+  const box = $("#search-results");
+  if (!r.searched) {
+    box.innerHTML = `<div class="muted pad">Nothing has been transcribed yet. Turn transcription on in <a href="#/settings">Settings</a>.</div>`;
+    return;
+  }
+  if (!r.total) {
+    box.innerHTML = `<div class="muted pad">No over says “${esc(q)}”. Looked in ${r.searched} transcribed recording${r.searched === 1 ? "" : "s"} (the last 7 days).</div>`;
+    return;
+  }
+  const words = q.split(/\s+/).filter(Boolean).map((w) => esc(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const hl = words.length ? new RegExp(`(${words.join("|")})`, "giu") : null;
+  const mark = (text) => hl ? esc(text).replace(hl, "<mark>$1</mark>") : esc(text);
+  box.innerHTML = `<div class="panel-head"><h2>${r.total} over${r.total === 1 ? "" : "s"}</h2><span class="muted">${r.total > r.hits.length ? `Newest ${r.hits.length} shown. ` : ""}Click one to hear it.</span></div>
+    <div class="hits">${r.hits.map((h, i) => {
+      const at = h.start_unix + h.offset_sec;
+      return `<button type="button" class="hit" data-act="play-hit" data-i="${i}">
+        <span class="when mono">${new Date(at * 1000).toLocaleDateString([], { day: "numeric", month: "short" })} ${clock(at)}</span>
+        <span class="where"><b class="mono">${esc(h.freq)}</b>${h.net ? ` · ${esc(h.net)}` : ""}</span>
+        <span class="said" lang="${esc(h.language || "")}">${mark(h.text)}</span></button>`;
+    }).join("")}</div>`;
+}
+
 // ---------- recordings ----------
 
 let recDay = startOfDay(new Date());
@@ -1022,6 +1155,7 @@ function viewRecordings(main) {
     <div id="banners">${bannerHtml()}</div>
     <div class="page-head">
       <h1>Recordings</h1><span class="grow"></span>
+      <form class="search-box" data-form="search" role="search"><input type="search" name="q" placeholder="Search what was said" aria-label="Search transcripts"></form>
       <button class="btn icon" type="button" data-act="day" data-delta="-1" aria-label="Previous day">${ICON.left}</button>
       <input type="date" id="rec-date" value="${dateInput(recDay)}" aria-label="Day">
       <button class="btn icon" type="button" data-act="day" data-delta="1" aria-label="Next day">${ICON.right}</button>
@@ -1035,12 +1169,17 @@ function viewRecordings(main) {
       <div class="hours"><span>00</span><span>04</span><span>08</span><span>12</span><span>16</span><span>20</span><span>24</span></div>
       <div style="height:12px"></div>
     </section>
+    <section class="panel" aria-label="Activity">
+      <div class="panel-head"><h2>Activity</h2><span class="muted">Overs per day for the last 14 days, and the busiest hours this week. Click a day to open it.</span></div>
+      <div class="activity" id="activity"><div class="muted">Loading…</div></div>
+    </section>
     <div class="chips" role="group" aria-label="Show" id="rec-filters" data-filter="${esc(freqFilter)}"></div>
     <div id="rec-nets" style="display:flex;flex-direction:column;gap:12px"></div>
     <section class="panel" aria-label="Clips" id="rec-clips"></section>
   </div>`;
   $("#rec-date").addEventListener("change", (e) => { if (e.target.value) { recDay = startOfDay(new Date(e.target.value + "T00:00")); loadDay(); } });
   loadDay();
+  loadActivity();
 }
 
 async function loadDay() {
@@ -1093,6 +1232,43 @@ function drawDay() {
     : `<div class="empty">${recList.length ? "Nothing here with this filter." : "Nothing was recorded on this day."}</div>`;
   if (!nets.length && filter === "nets") $("#rec-clips").innerHTML = `<div class="empty">No net was recorded on this day.</div>`;
   syncPlayButtons();
+}
+
+/** How busy each frequency has been: last heard, 14 days of overs, busiest hours this week. */
+async function loadActivity() {
+  const box = $("#activity");
+  if (!box) return;
+  let data;
+  try {
+    data = await api(`/api/activity?utc_offset_min=${-new Date().getTimezoneOffset()}&days=14`);
+  } catch (e) {
+    box.innerHTML = `<div class="muted">${esc(e.message)}</div>`;
+    return;
+  }
+  if (!$("#activity")) return;
+  box.innerHTML = data.frequencies.map(activityHtml).join("") || `<div class="muted">No frequencies yet.</div>`;
+}
+
+function activityHtml(a) {
+  const f = station.frequencies.find((x) => fmtMhz(x.mhz) === a.freq);
+  const colour = f ? freqColour(f) : "var(--amber)";
+  const name = a.name || (f && f.name) || "";
+  const dayMax = Math.max(1, ...a.daily.map((d) => d.count));
+  const hourMax = Math.max(1, ...a.hourly);
+  const days = a.daily.map((d) => {
+    const when = new Date(d.date + "T00:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+    return `<button type="button" data-act="open-day" data-date="${d.date}" title="${esc(when)}: ${d.count} over${d.count === 1 ? "" : "s"}" aria-label="${esc(when)}, ${d.count} overs"><i style="height:${d.count ? Math.max(8, (d.count / dayMax) * 100) : 0}%"></i></button>`;
+  }).join("");
+  const hours = a.hourly.map((n, h) => `<i title="${String(h).padStart(2, "0")}:00: ${n} over${n === 1 ? "" : "s"}" style="opacity:${n ? 0.25 + 0.75 * (n / hourMax) : 0.06}"></i>`).join("");
+  const busiest = a.week ? a.hourly.indexOf(hourMax) : -1;
+  return `<div class="act" style="--fc:${colour}">
+    <div class="act-head"><b class="mono">${esc(a.freq)}</b>${name ? `<span>${esc(name)}</span>` : ""}<span class="grow"></span><span class="muted">${ago(a.last_heard_unix)}</span></div>
+    <div class="act-stats"><span><b>${a.today}</b> today</span><span><b>${a.week}</b> in 7 days</span>${busiest >= 0 ? `<span>Busiest around <b>${String(busiest).padStart(2, "0")}:00</b></span>` : ""}</div>
+    <div class="act-days">${days}</div>
+    <div class="act-scale"><span>${new Date(a.daily[0].date + "T00:00").toLocaleDateString([], { day: "numeric", month: "short" })}</span><span>Today</span></div>
+    <div class="act-hours" aria-label="Overs by hour of day, last 7 days">${hours}</div>
+    <div class="act-scale"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+  </div>`;
 }
 
 /** The day at a glance: overs and time on air, per frequency and per net. */
@@ -1523,7 +1699,17 @@ const actions = {
     if (station.settings.transcribe_model === el.dataset.file) { const next = clone(station); next.settings.transcribe_model = ""; await saveStation(next); }
     loadTranscription();
   },
+  "open-day"(el) {
+    recDay = startOfDay(new Date(el.dataset.date + "T00:00"));
+    loadDay();
+    $("#lanes").scrollIntoView({ behavior: "smooth", block: "center" });
+  },
   "rec-filter"(el) { $("#rec-filters").dataset.filter = el.dataset.value; drawDay(); },
+  "help-jump"(el) { $(`#help-${el.dataset.id}`).scrollIntoView({ behavior: "smooth", block: "start" }); },
+  "play-hit"(el) {
+    const h = searchHits[Number(el.dataset.i)];
+    if (h) playRecording(h, h.offset_sec || 0.01);
+  },
   "play-at"(el) {
     const rec = recList.find((r) => r.path === el.dataset.path);
     if (rec) playRecording(rec, Number(el.dataset.offset) || 0.01);
@@ -1667,6 +1853,14 @@ const actions = {
     await saveStation(next);
   },
 };
+
+document.addEventListener("submit", (e) => {
+  const form = e.target.closest("[data-form=search]");
+  if (!form) return;
+  e.preventDefault();
+  const q = form.q.value.trim();
+  if (q) location.hash = `#/search?q=${encodeURIComponent(q)}`;
+});
 
 document.addEventListener("click", (e) => {
   const play = e.target.closest("[data-play]");

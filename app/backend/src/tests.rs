@@ -279,6 +279,54 @@ async fn other_devices_need_the_password() {
 }
 
 #[tokio::test]
+async fn search_finds_transcribed_overs() {
+    let f = fixture();
+    let clip = f.dir.path().join("rec/145.400/2026/11/12/145.400_20261112_070201.mp3");
+    std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+    std::fs::write(&clip, b"ID3").unwrap();
+    let t = crate::transcribe::Transcript {
+        model: "m".into(),
+        language: "hi".into(),
+        overs: vec![crate::transcribe::OverText { offset_sec: 4.0, duration_sec: 2.0, text: "नमस्ते, VU22PR यहाँ".into(), language: Some("hi".into()) }],
+        ..Default::default()
+    };
+    crate::transcribe::write(&clip, &t).unwrap();
+
+    let (s, v) = call_json(&f.app, "GET", "/api/search?q=vu22pr%20%E0%A4%A8%E0%A4%AE%E0%A4%B8%E0%A5%8D%E0%A4%A4%E0%A5%87", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["total"].as_u64(), v["searched"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(v["hits"][0]["path"], "145.400/2026/11/12/145.400_20261112_070201.mp3");
+    assert_eq!(v["hits"][0]["offset_sec"], 4.0);
+    assert_eq!(v["hits"][0]["language"], "hi");
+    assert_eq!(call_json(&f.app, "GET", "/api/search?q=vu3", None).await.1["total"], 0);
+    assert_eq!(call(&f.app, "GET", &format!("/api/search?q={}", "a".repeat(201)), None).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn activity_counts_overs_per_frequency() {
+    let f = fixture();
+    assert_eq!(call_json(&f.app, "PUT", "/api/station", Some(two_repeaters())).await.0, StatusCode::OK);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let clip = f.dir.path().join("rec/145.400/2026/11/12/145.400_20261112_070201.mp3");
+    std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+    std::fs::write(&clip, b"ID3").unwrap();
+    let t = now - 60.0;
+    std::fs::write(clip.with_file_name("145.400_20261112_070201.segments.tsv"), format!("start_sec\tend_sec\tstart_unix\tstart_utc\tfrequency_hz\n0\t2\t{t}\tx\t145400000\n5\t7\t{}\tx\t145400000\n", t + 5.0)).unwrap();
+
+    let (s, v) = call_json(&f.app, "GET", "/api/activity?utc_offset_min=330", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let freqs = v["frequencies"].as_array().unwrap();
+    assert_eq!(freqs.len(), 2, "both station frequencies, even the quiet one");
+    let a = freqs.iter().find(|x| x["freq"] == "145.400").unwrap();
+    assert_eq!((a["today"].as_u64(), a["week"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(a["daily"].as_array().unwrap().len(), 14);
+    // serde_json's default float parsing can be off in the last bit, so compare to the millisecond
+    let heard = a["last_heard_unix"].as_f64().unwrap();
+    assert!((heard - (t + 5.0)).abs() < 1e-3, "{heard} vs {}", t + 5.0);
+    assert_eq!(call(&f.app, "GET", "/api/activity?utc_offset_min=9999", None).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn retention_preview_endpoint() {
     let f = fixture();
     let clip = f.dir.path().join("rec/145.400/2026/11/12/a.mp3");
