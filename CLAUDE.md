@@ -111,7 +111,7 @@ reason. Test fixtures don't matter.
   single instance, live listening speed, a scheduled net switching over, a real
   dongle unplug/replug.
 - Waterfall (2026-11-12): the engine's `spectrum` device output (512 bins,
-  15 lines/s, UDP 17299) -> `spectrum.rs` (last 10 min, max 9000 lines, each
+  15 lines/s, UDP 17299) -> `spectrum.rs` (last 10 min, max 20000 lines, each
   with its arrival time) -> `/api/spectrum`
   -> Monitor draws a trace and a waterfall, auto-levelled from the noise
   floor, resizable by dragging its bottom edge (height kept in localStorage),
@@ -144,7 +144,7 @@ reason. Test fixtures don't matter.
   low floor (thresholds are guesses, not tuned).
 - Waterfall history (2026-12-22): `/api/spectrum?since=&before=&limit=` sends
   i16 tenths of a dB (base64), `times` (unix per line) and `open` (per line,
-  the freq_hz of channels with squelch open). The UI keeps up to 9000 lines,
+  the freq_hz of channels with squelch open). The UI keeps up to 20000 lines,
   draws time labels and an on-air bar beside each frequency (`#wf-marks`
   overlay), shows MHz · dB · time under the pointer, and has Pause: the
   wheel or a vertical drag then moves through time, fetching older lines with
