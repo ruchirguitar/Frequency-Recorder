@@ -15,6 +15,13 @@ const HEALTHY_AFTER: Duration = Duration::from_secs(60);
 const MAX_BACKOFF_SEC: u64 = 60;
 const RETENTION_EVERY: Duration = Duration::from_secs(3600);
 const DISK_EVERY: Duration = Duration::from_secs(300);
+/// Ticks without a waterfall line before the app says so, and before it
+/// restarts the engine (a tick is about 2 s). The engine sends at least 5
+/// lines a second while the dongle delivers. Counted in ticks, not time, so
+/// waking the PC from sleep doesn't look like a stall.
+const QUIET_TICKS: u32 = 4;
+const STALLED_TICKS: u32 = 10;
+const STALLED: &str = "The dongle has stopped sending a signal, so the receiver is being restarted. If this keeps happening, unplug the dongle and plug it back in.";
 
 #[derive(Clone, Default)]
 pub struct SupervisorState {
@@ -43,8 +50,36 @@ pub struct SupervisorState {
     /// The engine last stopped cleanly, so it left no unfinished recordings.
     /// False when the app starts: it may have been cut off last time.
     pub stopped_cleanly: bool,
+    /// Waterfall lines received by the last tick, and how many ticks in a row brought none.
+    pub lines_seen: u64,
+    pub quiet_ticks: u32,
     /// Frequency id -> the last-heard time seen at the previous tick, to spot new activity.
     pub activity_seen: HashMap<String, f64>,
+}
+
+impl SupervisorState {
+    /// The engine runs, but nothing has come from the dongle for a while.
+    pub fn dongle_quiet(&self) -> bool {
+        self.quiet_ticks >= QUIET_TICKS
+    }
+
+    /// Counts a tick of the running engine, given the lines received so far
+    /// (None when that can't be known: then nothing counts as a stall).
+    fn note_lines(&mut self, received: Option<u64>) {
+        let was_quiet = self.dongle_quiet();
+        match received {
+            Some(n) if n == self.lines_seen => self.quiet_ticks += 1,
+            other => {
+                self.lines_seen = other.unwrap_or(self.lines_seen);
+                self.quiet_ticks = 0;
+            }
+        }
+        if self.dongle_quiet() {
+            self.problem = Some(STALLED.into());
+        } else if was_quiet {
+            self.problem = None;
+        }
+    }
 }
 
 /// A frequency counts as newly active when it is heard after this much quiet.
@@ -225,6 +260,7 @@ pub fn tick(app: &AppState, now_local: NaiveDateTime) {
             match result {
                 Ok(()) => {
                     sup.problem = None;
+                    sup.quiet_ticks = 0;
                     sup.engine_config = Some(config.clone());
                     sup.engine_structure = Some(structure.clone());
                     sup.applied = Some(live.clone());
@@ -240,7 +276,18 @@ pub fn tick(app: &AppState, now_local: NaiveDateTime) {
             }
         };
         if running {
-            if sup.engine_config.as_deref() != Some(config.as_str()) {
+            sup.note_lines(app.spectrum.received());
+            if sup.quiet_ticks >= STALLED_TICKS {
+                // the engine is alive but the dongle hangs without an error; opening it again usually helps
+                sup.stopped_cleanly = app.process.stop(STOP_TIMEOUT);
+                sup.restarts += 1;
+                sup.quiet_ticks = 0;
+                sup.engine_config = None;
+                sup.engine_started = None;
+                sup.engine_started_unix = None;
+                sup.backoff_sec = next_backoff(sup.backoff_sec);
+                sup.retry_at = Some(Instant::now() + Duration::from_secs(sup.backoff_sec));
+            } else if sup.engine_config.as_deref() != Some(config.as_str()) {
                 // gain and squelch go to the running engine; anything else needs a restart
                 let commands = match (&sup.applied, sup.engine_structure.as_deref() == Some(structure.as_str())) {
                     (Some(applied), true) => Some(applied.commands_to(&live)),
@@ -253,7 +300,7 @@ pub fn tick(app: &AppState, now_local: NaiveDateTime) {
                     }
                     _ => start(&mut sup, true),
                 }
-            } else if sup.engine_started.is_some_and(|t| t.elapsed() > HEALTHY_AFTER) {
+            } else if !sup.dongle_quiet() && sup.engine_started.is_some_and(|t| t.elapsed() > HEALTHY_AFTER) {
                 sup.backoff_sec = 0;
                 sup.problem = None;
             }

@@ -1420,6 +1420,8 @@ const HELP = [
     <dl>
       <dt>"The dongle isn't plugged in, or another program is using it"</dt>
       <dd>Check the USB cable and that the dongle uses the WinUSB driver (Zadig). Close SDR#, SDR++ and other copies of this app. Recording starts again by itself once the dongle is free.</dd>
+      <dt>"The dongle has stopped sending a signal"</dt>
+      <dd>The dongle is plugged in but hangs. The app restarts the receiver by itself after about 20 seconds. If it keeps happening, unplug the dongle and plug it back in, or try another USB port or a powered hub.</dd>
       <dt>"The dongle stopped responding"</dt>
       <dd>It was probably unplugged or lost power. Try another USB port, or a powered hub if you use a long cable.</dd>
       <dt>Nothing gets recorded</dt>

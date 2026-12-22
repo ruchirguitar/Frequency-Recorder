@@ -257,6 +257,11 @@ reason. Test fixtures don't matter.
   downloads, read-only refusals, LAN address answering, switching off closes
   the port. Not yet tried from a real second device or with the Windows
   firewall prompt.
+- Stalled dongle (2026-12-22): the supervisor counts ticks in which no
+  waterfall line arrived (`note_lines`). After 4 (about 8 s) the status is
+  "waiting" with a message; after 10 the engine is stopped and started again
+  with the usual backoff. Not counted when port 17299 couldn't be opened.
+  Tested with a fake engine, not yet with a dongle that really hangs.
 - Phones (2026-12-21): under 640 px wide the side menu becomes a bottom tab
   bar and everything goes one column; inputs are 16 px so phones don't zoom.
   `.app` has `grid-template-columns: minmax(0, 1fr)`; without it the page grows
