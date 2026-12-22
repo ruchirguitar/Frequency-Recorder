@@ -130,8 +130,12 @@ reason. Test fixtures don't matter.
   on, `record` set), so the pill turns red "Recording 145.400" and tiles show REC
   only while a file is written.
 - Waterfall toolbar: Auto levels / Floor / Ceiling (dB) / Contrast (gamma) /
-  Peak hold / Zoom (− + Fit Full, Ctrl+wheel, drag to pan) are per-viewer
-  (localStorage `wfOpts`); Speed is `receiver.spectrum_rate` (5-30, engine
+  Peak hold / Band plan / Colours (Classic, Heat, Grey, Night red) / Zoom
+  (− + Fit Full, Ctrl+wheel, drag to pan) are kept in localStorage `wfOpts`
+  and on the PC (`/api/view` -> data/view.json, an opaque JSON object of at
+  most 4 KB that the UI owns), so every device shows the same view; Monitor
+  fetches it on open and when the tab becomes visible. Read-only devices
+  follow it but their own changes stay local (PUT is refused). Speed is `receiver.spectrum_rate` (5-30, engine
   restart). Squelch lines on the trace can be dragged. A gain hint shows when a
   peak is above −8 dB, the floor above −55 dB, or gain under 12 dB with a very
   low floor (thresholds are guesses, not tuned).
@@ -144,6 +148,17 @@ reason. Test fixtures don't matter.
   `before=`. Clicking a frequency's column plays the recording covering that
   moment (`/api/recordings?from=&to=` + segment offsets), also on read-only
   devices. Checked with a fake spectrum sender, not yet on the dongle.
+- Waterfall drawing (2026-12-22): one canvas column per screen pixel. Zoomed
+  in, a column blends the two nearest bins; zoomed out, it takes the
+  strongest bin it covers. The engine swaps the FFT halves, so bin i is
+  centred on low + i × (rate / bins) (the centre frequency is bin bins/2);
+  the waterfall, trace and readout use that (they were half a bin high
+  before). The band plan strip under the waterfall is IARU Region 3's 2 m
+  plan (R3-004 rev. 2, Nov 2024: 144.000–144.025 narrowband digital,
+  –144.035 EME, –145.800 all modes, –146.000 satellites; spots 144.100 DX
+  calling, 144.489 WSPR, 144.800 APRS, 145.825 satellite APRS), with
+  everything outside 144–146 MHz marked as outside the band. No official
+  finer Indian plan was found; don't add segment names that suggest one.
 - Theme: `settings.theme` system/light/dark (header button + Settings),
   mirrored to localStorage so index.html sets it before first paint. Colours
   are tokens in style.css; the waterfall stays dark.

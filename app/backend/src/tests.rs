@@ -271,11 +271,33 @@ async fn other_devices_need_the_password() {
     assert_eq!(s, StatusCode::OK);
     let (s, _, _) = remote_call(&f.app, "POST", "/api/recording", Some(&cookie), Some(json!({"enabled": false}))).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = remote_call(&f.app, "GET", "/api/view", Some(&cookie), None).await;
+    assert_eq!(s, StatusCode::OK, "a read-only device follows the shared waterfall view");
+    let (s, _, _) = remote_call(&f.app, "PUT", "/api/view", Some(&cookie), Some(json!({"lo": 0.5}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "but can't change it");
 
     // a new password signs everyone out
     call_json(&f.app, "POST", "/api/remote/password", Some(json!({"password": "another-pw"}))).await;
     let (s, _, _) = remote_call(&f.app, "GET", "/api/status", Some(&cookie), None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn waterfall_view_is_kept_for_every_device() {
+    let f = fixture();
+    let (s, v) = call_json(&f.app, "GET", "/api/view", None).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({})), "nothing saved yet");
+    let view = json!({"lo": 0.25, "hi": 0.5, "auto": false, "floor": -98, "ceil": -60, "scheme": "fire"});
+    let (s, _) = call_json(&f.app, "PUT", "/api/view", Some(view.clone())).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = call_json(&f.app, "GET", "/api/view", None).await;
+    assert_eq!(v, view);
+    let (s, _) = call_json(&f.app, "PUT", "/api/view", Some(json!([1, 2]))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "only an object");
+    let (s, _) = call_json(&f.app, "PUT", "/api/view", Some(json!({"x": "a".repeat(5000)}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "only a small one");
+    let (_, v) = call_json(&f.app, "GET", "/api/view", None).await;
+    assert_eq!(v, view, "a refused view changes nothing");
 }
 
 #[tokio::test]
