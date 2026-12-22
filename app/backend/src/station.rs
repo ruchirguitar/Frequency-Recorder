@@ -250,6 +250,14 @@ pub fn parse_hhmm(s: &str) -> Option<NaiveTime> {
     NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()
 }
 
+impl Frequency {
+    /// Names this frequency for live audio and activity. Retuning it makes it a
+    /// new one: what was heard before was on another frequency.
+    pub fn live_key(&self) -> String {
+        format!("{} {}", self.id, fmt_mhz(self.mhz))
+    }
+}
+
 impl Net {
     /// Whether `now` (local time) is between this net's start and end. A net
     /// whose end is before its start runs past midnight; `days` are the days it starts on.

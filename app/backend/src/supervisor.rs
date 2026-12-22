@@ -148,7 +148,7 @@ pub fn next_backoff(current: u64) -> u64 {
 }
 
 fn activities(app: &AppState, station: &Station) -> Vec<Activity> {
-    (0..station.frequencies.len()).map(|i| app.live.get(LIVE_PORT_BASE + i as u16).activity()).collect()
+    station.frequencies.iter().map(|f| app.live.activity_of(&f.live_key())).collect()
 }
 
 pub fn tick(app: &AppState, now_local: NaiveDateTime) {
@@ -219,6 +219,7 @@ pub fn tick(app: &AppState, now_local: NaiveDateTime) {
                 crate::recordings::recover_unfinished(&rec_dir);
                 sup.stopped_cleanly = true;
             }
+            app.live.assign(LIVE_PORT_BASE, &station.frequencies.iter().map(|f| f.live_key()).collect::<Vec<_>>());
             let conf_path = app.paths.data_dir.join("engine.conf");
             let result = std::fs::write(&conf_path, &config).map_err(|e| format!("Could not write {}: {e}", conf_path.display())).and_then(|_| app.process.start(&app.paths.engine_binary, &conf_path));
             match result {

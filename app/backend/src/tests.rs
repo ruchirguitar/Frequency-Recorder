@@ -494,3 +494,41 @@ fn a_damaged_setup_without_a_backup_is_still_kept() {
     assert!(warning.unwrap().contains("started empty"));
     assert!(std::fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("station.damaged-")));
 }
+
+#[tokio::test]
+async fn deleting_a_frequency_does_not_make_the_next_one_active() {
+    let f = fixture();
+    let notices = Arc::new(Mutex::new(Vec::<String>::new()));
+    let n = notices.clone();
+    *f.app.notifier.lock().unwrap() = Some(Arc::new(move |title: &str, _: &str| n.lock().unwrap().push(title.to_string())));
+    let mut both = two_repeaters();
+    both["nets"] = json!([]);
+    both["frequencies"][0]["notify"] = json!(true);
+    both["frequencies"][1]["notify"] = json!(true);
+    let (s, v) = call_json(&f.app, "PUT", "/api/station", Some(both)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap().and_hms_opt(12, 0, 0).unwrap();
+    supervisor::tick(&f.app, now);
+    f.app.live.get(LIVE_PORT_BASE).feed(&[0, 0, 0, 0]);
+    supervisor::tick(&f.app, now);
+    assert_eq!(*notices.lock().unwrap(), vec!["Repeater A (145.400 MHz) is active"]);
+
+    let mut one = v["station"].clone();
+    one["frequencies"].as_array_mut().unwrap().remove(0);
+    let (s, _) = call_json(&f.app, "PUT", "/api/station", Some(one)).await;
+    assert_eq!(s, StatusCode::OK);
+    for restarted in [false, true] {
+        if restarted {
+            f.app.supervisor.lock().unwrap().retry_at = None;
+        }
+        supervisor::tick(&f.app, now);
+        let (_, st) = call_json(&f.app, "GET", "/api/status", None).await;
+        assert_eq!(st["frequencies"][0]["name"], "Repeater B");
+        assert_eq!(st["frequencies"][0]["last_heard_unix"], Value::Null, "restarted: {restarted}");
+    }
+    assert_eq!(notices.lock().unwrap().len(), 1, "Repeater B never transmitted");
+
+    f.app.live.get(LIVE_PORT_BASE).feed(&[0, 0, 0, 0]);
+    supervisor::tick(&f.app, now);
+    assert_eq!(notices.lock().unwrap().last().unwrap(), "Repeater B (145.200 MHz) is active", "real activity still notifies");
+}
